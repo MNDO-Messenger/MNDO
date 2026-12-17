@@ -136,7 +136,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = ref.watch(authNotifierProvider);
-    final discoverState = ref.watch(discoverNotifierProvider);
+    ref.watch(
+      discoverNotifierProvider.select(
+        (s) => (s.hasEverAnnounced, s.isAnnounced),
+      ),
+    );
+    final discoverState = ref.read(discoverNotifierProvider);
     final hasAnnounced =
         discoverState.hasEverAnnounced || discoverState.isAnnounced;
     final isDark = Theme.of(context).brightness == Brightness.dark;

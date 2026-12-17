@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show compute, kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:dart_nostr/dart_nostr.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,37 +51,61 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
     }).toList();
   }
 
+  String? _lastQuery;
+  List<DiscoverUser> _matches = [];
+  List<DiscoverUser> search(String query) {
+    if (_lastQuery == query) return _matches;
+    final allUsers = discoveredUsers;
+    final displayUsers = query.isEmpty
+        ? List<DiscoverUser>.from(allUsers)
+        : allUsers.where((user) {
+            return user.username.toLowerCase().contains(query) ||
+                (user.displayName != null &&
+                    user.displayName!.toLowerCase().contains(query)) ||
+                user.masterPubKeyHex.toLowerCase().contains(query) ||
+                user.nostrPubKeyHex.toLowerCase().contains(query);
+          }).toList();
+
+    // Sort: Online members on top, then by most recent activity
+    displayUsers.sort((a, b) {
+      if (a.isOnline != b.isOnline) {
+        return a.isOnline ? -1 : 1;
+      }
+      return b.lastSeen.compareTo(a.lastSeen);
+    });
+
+    _lastQuery = query;
+    return _matches = displayUsers;
+  }
+
+  @override
+  void notifyListeners() {
+    _lastQuery = null;
+    super.notifyListeners();
+  }
+
   List<DiscoverUser> get allKnownUsers => List.unmodifiable(_discoveredUsers);
 
-  DiscoverUser? findUser(String nostrPubKeyHex) {
-    try {
-      final user = _discoveredUsers.firstWhere(
-        (u) => u.nostrPubKeyHex == nostrPubKeyHex,
-      );
-      if (chatProvider.isUserBlocked(user.masterPubKeyHex) ||
-          chatProvider.isUserBlocked(user.nostrPubKeyHex)) {
-        user.markOffline();
-      }
-      return user;
-    } catch (_) {
-      return null;
-    }
+  final _byNostr = <String, DiscoverUser>{};
+  final _byMaster = <String, DiscoverUser>{};
+
+  void _addUser(DiscoverUser user) {
+    _discoveredUsers.add(user);
+    _byMaster[user.masterPubKeyHex] = user;
+    _byNostr[user.nostrPubKeyHex] = user;
   }
 
-  DiscoverUser? findUserByMaster(String masterPubKeyHex) {
-    try {
-      final user = _discoveredUsers.firstWhere(
-        (u) => u.masterPubKeyHex == masterPubKeyHex,
-      );
-      if (chatProvider.isUserBlocked(user.masterPubKeyHex) ||
-          chatProvider.isUserBlocked(user.nostrPubKeyHex)) {
-        user.markOffline();
-      }
-      return user;
-    } catch (_) {
-      return null;
+  DiscoverUser? _applyBlock(DiscoverUser? user) {
+    if (user != null &&
+        (chatProvider.isUserBlocked(user.masterPubKeyHex) ||
+            chatProvider.isUserBlocked(user.nostrPubKeyHex))) {
+      user.markOffline();
     }
+    return user;
   }
+
+  DiscoverUser? findUser(String key) => _applyBlock(_byNostr[key]);
+  DiscoverUser? findUserByMaster(String key) => _applyBlock(_byMaster[key]);
 
   void markUserOfflineByPubkey(String pubkey) {
     for (final u in _discoveredUsers) {
@@ -128,42 +153,23 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   String _legacyKey(String base) => '${base}_$suffix';
 
-  Future<void> loadState() async {
+  Future<void> loadState({bool deferProfiles = false}) async {
+    final generation = AccountSession.currentGeneration;
     final prefs = await SharedPreferences.getInstance();
+    if (!AccountSession.isGenerationValid(generation)) return;
     isAnnounced = prefs.getBool(_key('is_announced')) ?? false;
     hasEverAnnounced = prefs.getBool(_key('has_ever_announced')) ?? isAnnounced;
     // Authoritative Privacy Boundary: Sync suppression state on startup (BUG 3)
     NostrRelayService().setPresenceSuppressed(!isAnnounced);
     WidgetsBinding.instance.addObserver(this);
 
-    // Load previously discovered announced members from local cache
-    var cachedMembersJson = prefs.getString(_key('cached_discovered_members'));
-    if (cachedMembersJson == null || cachedMembersJson.isEmpty) {
-      cachedMembersJson = prefs.getString(
-        _legacyKey('cached_discovered_members'),
-      );
+    final profiles = _restoreProfiles(prefs, generation);
+    if (deferProfiles) {
+      unawaited(profiles);
+    } else {
+      await profiles;
     }
-    if (cachedMembersJson != null && cachedMembersJson.isNotEmpty) {
-      try {
-        final list = jsonDecode(cachedMembersJson) as List<dynamic>;
-        final now = DateTime.now();
-        for (final item in list) {
-          final user = DiscoverUser.fromJson(item as Map<String, dynamic>);
-          // Prune cached members inactive for more than 7 days
-          if (!user.isHidden && now.difference(user.lastSeen).inDays <= 7) {
-            user.lastSeenFromPing = null;
-            user.lastSeenFromMessage = null;
-            user.lastPingTimestampMs = null;
-            if (!_discoveredUsers.any(
-              (u) => u.masterPubKeyHex == user.masterPubKeyHex,
-            )) {
-              _discoveredUsers.add(user);
-            }
-          }
-        }
-        notifyListeners();
-      } catch (_) {}
-    }
+    if (!AccountSession.isGenerationValid(generation)) return;
 
     // Automatically start listening for public profiles and pings so that
     // user presence and announcements stay synchronized across all screens!
@@ -185,6 +191,42 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
           _broadcastInitialPresence();
         }
       });
+    }
+  }
+
+  Future<void> _restoreProfiles(SharedPreferences prefs, int generation) async {
+    // Load previously discovered announced members from local cache
+    var cachedMembersJson = prefs.getString(_key('cached_discovered_members'));
+    if (cachedMembersJson == null || cachedMembersJson.isEmpty) {
+      cachedMembersJson = prefs.getString(
+        _legacyKey('cached_discovered_members'),
+      );
+    }
+    if (cachedMembersJson != null && cachedMembersJson.isNotEmpty) {
+      try {
+        final json = cachedMembersJson;
+        final list = await compute(
+          (String value) => jsonDecode(value) as List<dynamic>,
+          json,
+        );
+        if (!AccountSession.isGenerationValid(generation)) return;
+        final now = DateTime.now();
+        for (final item in list) {
+          final user = DiscoverUser.fromJson(item as Map<String, dynamic>);
+          // Prune cached members inactive for more than 7 days
+          if (!user.isHidden && now.difference(user.lastSeen).inDays <= 7) {
+            user.lastSeenFromPing = null;
+            user.lastSeenFromMessage = null;
+            user.lastPingTimestampMs = null;
+            if (!_discoveredUsers.any(
+              (u) => u.masterPubKeyHex == user.masterPubKeyHex,
+            )) {
+              _addUser(user);
+            }
+          }
+        }
+        notifyListeners();
+      } catch (_) {}
     }
   }
 
@@ -294,6 +336,8 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  int _heartbeatCycle = 0;
+
   void _startForegroundHeartbeat() {
     if (!isAnnounced) return;
     final sessionGen = AccountSession.currentGeneration;
@@ -301,14 +345,30 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!authProvider.isAuthenticated) return;
     _foregroundHeartbeatTimer = Timer.periodic(const Duration(seconds: 25), (
       _,
-    ) {
+    ) async {
       if (!AccountSession.isGenerationValid(sessionGen) || !isAnnounced) {
         _stopForegroundHeartbeat();
         return;
       }
       if (authProvider.isAuthenticated &&
           authProvider.masterPublicKeyHex != null) {
-        _broadcastCurrentPresence(isOnline: true);
+        await _broadcastCurrentPresence(isOnline: true);
+
+        // Every ~2 minutes (every 5 heartbeats), verify prekey pool and broadcast to relays if needed
+        _heartbeatCycle++;
+        if (_heartbeatCycle % 5 == 0 &&
+            signalService != null &&
+            authProvider.signalIdentityKeyPair != null &&
+            authProvider.signalRegistrationId != null) {
+          try {
+            await signalService!.checkAndReplenishPreKeys(
+              signalIdentityKeyPair: authProvider.signalIdentityKeyPair,
+              signalRegistrationId: authProvider.signalRegistrationId,
+            );
+          } catch (e) {
+            AppLogger.warning('PreKey pool check during heartbeat error: $e');
+          }
+        }
       } else {
         _stopForegroundHeartbeat();
       }
@@ -364,7 +424,7 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (signalService != null &&
         authProvider.signalIdentityKeyPair != null &&
         authProvider.signalRegistrationId != null) {
-      signalService!.generateAndBroadcastPreKeys(
+      await signalService!.generateAndBroadcastPreKeys(
         authProvider.signalIdentityKeyPair!,
         authProvider.signalRegistrationId!,
       );
@@ -399,21 +459,30 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void startDiscovery() {
-    _discoverySubscription?.cancel();
-    _presenceRefreshTimer?.cancel();
+    if (_presenceRefreshTimer?.isActive == true) return;
     final sessionGen = AccountSession.currentGeneration;
+    var online = <DiscoverUser>{};
+    var visible = <DiscoverUser>{};
     _presenceRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (!AccountSession.isGenerationValid(sessionGen)) {
         _presenceRefreshTimer?.cancel();
         _presenceRefreshTimer = null;
         return;
       }
-      if (_discoveredUsers.isNotEmpty) {
+      final nextOnline = {
+        ..._discoveredUsers,
+        ...chatProvider.activeChats,
+      }.where((u) => u.isOnline).toSet();
+      final nextVisible = discoveredUsers.toSet();
+      if (nextOnline.length != online.length ||
+          !online.containsAll(nextOnline) ||
+          nextVisible.length != visible.length ||
+          !visible.containsAll(nextVisible)) {
         notifyListeners();
-      }
-      if (chatProvider.activeChats.isNotEmpty) {
         chatProvider.refreshPresence();
       }
+      online = nextOnline;
+      visible = nextVisible;
     });
 
     // Register with NostrRelayService subscription registry so that any reconnection
@@ -683,10 +752,12 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
           if (_discoveredUsers.length >= 500) {
             final evictIndex = _discoveredUsers.indexWhere((u) => !u.isOnline);
             if (evictIndex != -1) {
-              _discoveredUsers.removeAt(evictIndex);
+              final removed = _discoveredUsers.removeAt(evictIndex);
+              _byNostr.remove(removed.nostrPubKeyHex);
+              _byMaster.remove(removed.masterPubKeyHex);
             }
           }
-          _discoveredUsers.add(user);
+          _addUser(user);
           chatProvider.updateChatUserProfile(
             masterPubKeyHex: user.masterPubKeyHex,
             username: user.username,
@@ -758,7 +829,9 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
       AppLogger.info(
         '[DISCOVER] Cryptographically verified routing update for ${AppLogger.redactMasterKey(user.masterPubKeyHex)}: ${AppLogger.redactNostrKey(user.nostrPubKeyHex)} -> ${AppLogger.redactNostrKey(event.pubkey)}',
       );
+      _byNostr.remove(user.nostrPubKeyHex);
       user.nostrPubKeyHex = event.pubkey;
+      _byNostr[event.pubkey] = user;
     }
 
     final now = DateTime.now();
@@ -864,6 +937,8 @@ class DiscoverProvider extends ChangeNotifier with WidgetsBindingObserver {
     stopHeartbeat();
     stopDiscovery();
     _discoveredUsers.clear();
+    _byMaster.clear();
+    _byNostr.clear();
     isAnnounced = false;
     hasEverAnnounced = false;
     final prefs = await SharedPreferences.getInstance();

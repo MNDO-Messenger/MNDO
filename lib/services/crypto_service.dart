@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show compute;
+
 import 'dart:convert';
 
 import 'package:bip39/bip39.dart' as bip39;
@@ -41,7 +43,10 @@ class CryptoService {
       RegExp(r'\s+'),
       ' ',
     );
-    final seed = bip39.mnemonicToSeed(normalized);
+    final seed = await compute(
+      (String words) => bip39.mnemonicToSeed(words),
+      normalized,
+    );
     // Ed25519 requires a 32-byte seed, but bip39 gives 64 bytes.
     // We take the first 32 bytes.
     final seed32 = seed.sublist(0, 32);

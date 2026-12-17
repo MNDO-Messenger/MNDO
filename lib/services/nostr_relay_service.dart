@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show visibleForTesting, ValueNotifier;
 import 'package:dart_nostr/dart_nostr.dart';
 import 'package:crypto/crypto.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -113,7 +113,9 @@ class NostrRelayService {
   }
 
   // --- Connection State Machine & Lifecycle ---
-  NostrConnectionState _state = NostrConnectionState.disconnected;
+  final connectionState = ValueNotifier(NostrConnectionState.disconnected);
+  NostrConnectionState get _state => connectionState.value;
+  set _state(NostrConnectionState value) => connectionState.value = value;
   NostrConnectionState get state => _state;
   bool get isReady => _state == NostrConnectionState.ready;
   bool get isConnected =>
@@ -757,6 +759,13 @@ class NostrRelayService {
     );
 
     _ensureActive(sessionGen);
+    if (!isReady) {
+      try {
+        await connectToRelays().timeout(const Duration(seconds: 8));
+      } catch (_) {}
+    }
+    _ensureActive(sessionGen);
+
     AppLogger.debug(
       '[NOSTR] PUBLISH message to ${AppLogger.redactNostrKey(recipientNostrPubkey)} (sessionGen: $sessionGen)',
     );
@@ -949,13 +958,20 @@ class NostrRelayService {
     );
 
     _ensureActive(sessionGen);
+    if (!isReady) {
+      try {
+        await connectToRelays().timeout(const Duration(seconds: 8));
+      } catch (_) {}
+    }
+    _ensureActive(sessionGen);
+
     AppLogger.debug(
       'Publishing 10446 PreKey Bundle to Nostr! Payload size: ${payloadString.length}',
     );
     try {
       final publishResult = await Nostr.instance
           .publish(event)
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 15));
       _ensureActive(sessionGen);
       bool accepted = false;
       publishResult.fold(
@@ -991,9 +1007,9 @@ class NostrRelayService {
     String? masterPubKeyHex,
     Duration timeout = const Duration(seconds: 10),
   }) async {
-    if (!isConnected) {
+    if (!isReady) {
       try {
-        await connectToRelays().timeout(const Duration(seconds: 3));
+        await connectToRelays().timeout(const Duration(seconds: 8));
       } catch (_) {}
     }
 
@@ -1052,26 +1068,32 @@ class NostrRelayService {
               'fetchUserPrekeyCandidates -> Received event! size: ${event.content?.length} from author ${AppLogger.redactNostrKey(event.pubkey)}',
             );
 
-            // 1. Author check: Event MUST be authored by the expected recipient's Nostr pubkey
-            if (event.pubkey != nostrPubKeyHex) {
-              AppLogger.debug(
-                'fetchUserPrekeyCandidates -> Dropping event: author ${AppLogger.redactNostrKey(event.pubkey)} does not match expected ${AppLogger.redactNostrKey(nostrPubKeyHex)}',
-              );
-              return;
-            }
-
             final decoded = jsonDecode(event.content!);
             if (decoded is! Map<String, dynamic>) {
               return;
             }
             final map = Map<String, dynamic>.from(decoded);
 
+            // 1. Author and master key matching check
+            final bundleMaster = map['masterKey'] as String?;
+            final matchesAuthor = event.pubkey == nostrPubKeyHex;
+            final matchesMaster =
+                masterPubKeyHex != null &&
+                masterPubKeyHex.isNotEmpty &&
+                bundleMaster == masterPubKeyHex;
+
+            if (!matchesAuthor && !matchesMaster) {
+              AppLogger.debug(
+                'fetchUserPrekeyCandidates -> Dropping event: author ${AppLogger.redactNostrKey(event.pubkey)} does not match expected ${AppLogger.redactNostrKey(nostrPubKeyHex)} and master does not match',
+              );
+              return;
+            }
+
             // 2. Master key check: If expected masterKey was provided, bundle's masterKey must match
             if (masterPubKeyHex != null && masterPubKeyHex.isNotEmpty) {
-              final bundleMaster = map['masterKey'];
               if (bundleMaster != masterPubKeyHex) {
                 AppLogger.debug(
-                  'fetchUserPrekeyCandidates -> Dropping event: bundle masterKey ${AppLogger.redactMasterKey(bundleMaster?.toString())} does not match expected ${AppLogger.redactMasterKey(masterPubKeyHex)}',
+                  'fetchUserPrekeyCandidates -> Dropping event: bundle masterKey ${AppLogger.redactMasterKey(bundleMaster)} does not match expected ${AppLogger.redactMasterKey(masterPubKeyHex)}',
                 );
                 return;
               }

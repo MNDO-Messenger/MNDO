@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:aisat_connect/database/database.dart';
+import 'package:aisat_connect/database/connection/connection_native.dart';
 import 'package:aisat_connect/models/media_payload.dart';
 import 'package:aisat_connect/models/mndo_message_envelope.dart';
 import 'package:aisat_connect/models/chat_message.dart';

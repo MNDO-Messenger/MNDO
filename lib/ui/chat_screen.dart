@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -62,6 +62,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _canSend = false;
 
   bool _isRecordingVoice = false;
+  final _recordingRevision = ValueNotifier<int>(0);
   int _recordingDurationSeconds = 0;
   Timer? _recordingTimer;
   StreamSubscription<int>? _liveAmpSub;
@@ -97,6 +98,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       _resolveGhostProfile();
     }
 
+    _scrollController.addListener(() {
+      if (_scrollController.position.extentAfter < 320) {
+        unawaited(_chatProvider.loadOlderMessages(widget.recipientNostrPubKey));
+      }
+    });
     _checkAndEstablishSession();
   }
 
@@ -141,7 +147,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  Future<void> _checkAndEstablishSession() async {
+  Object _contactFields(DiscoverUser? u) => (
+    u?.displayName,
+    u?.username,
+    u?.bio,
+    u?.nostrPubKeyHex,
+    u?.isHidden,
+    u?.isOnline,
+    u?.isExplicitlyOffline,
+  );
+
+  Future<void>? _sessionCheck;
+  Future<void> _checkAndEstablishSession() =>
+      _sessionCheck ??= _establishSession().whenComplete(() {
+        _sessionCheck = null;
+      });
+
+  Future<void> _establishSession() async {
     if (!mounted) return;
     setState(() {
       _isEstablishing = true;
@@ -224,8 +246,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           if (isBlocked) {
             _sessionError = "Security Alert: Peer's encryption key changed. Verification required.";
           } else if (!hasSession) {
-            _sessionError =
-                "Could not fetch recipient's encryption keys from network.";
+            final debugDetail = kDebugMode
+                ? signalService.lastSessionEstablishFailureDetail
+                : null;
+            _sessionError = debugDetail != null
+                ? "Could not fetch recipient's encryption keys from network.\n$debugDetail"
+                : "Could not fetch recipient's encryption keys from network.";
           } else {
             _sessionError = null;
           }
@@ -247,6 +273,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    _recordingRevision.dispose();
     ScreenSecurityService().setScreenSecurity(false);
     _screenshotSub?.cancel();
     VoiceNotePlaybackCoordinator.instance.stopAll();
@@ -371,9 +398,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (mounted) {
         final sec = DateTime.now().difference(recordingStart).inSeconds;
         if (sec != _recordingDurationSeconds) {
-          setState(() {
-            _recordingDurationSeconds = sec;
-          });
+          _recordingDurationSeconds = sec;
+          _recordingRevision.value++;
         }
       }
     });
@@ -381,12 +407,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _liveAmpSub?.cancel();
     _liveAmpSub = voiceService.onLiveAmplitude.listen((amp) {
       if (mounted) {
-        setState(() {
-          _liveAmplitudes.add(amp);
-          if (_liveAmplitudes.length > 28) {
-            _liveAmplitudes.removeAt(0);
-          }
-        });
+        _liveAmplitudes.add(amp);
+        if (_liveAmplitudes.length > 28) {
+          _liveAmplitudes.removeAt(0);
+        }
+        _recordingRevision.value++;
       }
     });
   }
@@ -1334,22 +1359,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? const Color(0xFF2E2E2E)
         : const Color(0xFFE4E4E7);
 
-    final discoverState = ref.watch(discoverNotifierProvider);
-    final chatState = ref.watch(chatNotifierProvider);
-    DiscoverUser? activeUser;
-    try {
-      activeUser = chatState.activeChats.cast<DiscoverUser?>().firstWhere(
-        (u) =>
-            u?.masterPubKeyHex == widget.recipientMasterPubKey ||
-            u?.nostrPubKeyHex == widget.recipientNostrPubKey,
-        orElse: () => null,
-      );
-    } catch (_) {
-      activeUser = null;
-    }
-    final discoveredUser =
-        discoverState.findUserByMaster(widget.recipientMasterPubKey) ??
-        discoverState.findUser(widget.recipientNostrPubKey);
+    final (discoveredUser, _) = ref.watch(
+      discoverNotifierProvider.select((provider) {
+        final u =
+            provider.findUserByMaster(widget.recipientMasterPubKey) ??
+            provider.findUser(widget.recipientNostrPubKey);
+        return (u, _contactFields(u));
+      }),
+    );
+    final target =
+        discoveredUser?.nostrPubKeyHex ?? widget.recipientNostrPubKey;
+    final (activeUser, _, _, _) = ref.watch(
+      chatNotifierProvider.select((provider) {
+        final u = provider.activeChats
+            .where(
+              (u) =>
+                  u.masterPubKeyHex == widget.recipientMasterPubKey ||
+                  u.nostrPubKeyHex == widget.recipientNostrPubKey,
+            )
+            .firstOrNull;
+        final keys = [
+          target,
+          widget.recipientNostrPubKey,
+          widget.recipientMasterPubKey,
+          if (u != null) u.nostrPubKeyHex,
+        ];
+        return (
+          u,
+          _contactFields(u),
+          keys.any(provider.isUserBlocked),
+          keys.any(provider.isPeerIdentityBlocked),
+        );
+      }),
+    );
     final knownUser = discoveredUser ?? activeUser;
 
     final isKnownAnnounced = knownUser != null && !knownUser.isHidden;
@@ -1737,7 +1779,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   fontSize: 12,
                                   fontWeight: FontWeight.w400,
                                 ),
-                                maxLines: 1,
+                                maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -1759,40 +1801,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         constraints: const BoxConstraints(maxWidth: 840),
                         child: Consumer(
                           builder: (context, ref, _) {
-                            final discoverState = ref.watch(
-                              discoverNotifierProvider,
-                            );
-                            final knownUser =
-                                discoverState.findUserByMaster(
-                                  widget.recipientMasterPubKey,
-                                ) ??
-                                discoverState.findUser(
-                                  widget.recipientNostrPubKey,
-                                );
-                            final currentKey =
-                                (knownUser != null &&
-                                    knownUser.nostrPubKeyHex.isNotEmpty)
-                                ? knownUser.nostrPubKeyHex
-                                : widget.recipientNostrPubKey;
-
-                            final messages = ref.watch(
-                              chatNotifierProvider.select(
-                                (provider) => provider
-                                    .getMessagesFor(
-                                      currentKey,
-                                      masterPubKeyHex:
-                                          widget.recipientMasterPubKey,
-                                    )
-                                    .toList(),
+                            final currentKey = ref.watch(
+                              discoverNotifierProvider.select(
+                                (p) =>
+                                    (p.findUserByMaster(
+                                              widget.recipientMasterPubKey,
+                                            ) ??
+                                            p.findUser(
+                                              widget.recipientNostrPubKey,
+                                            ))
+                                        ?.nostrPubKeyHex ??
+                                    widget.recipientNostrPubKey,
                               ),
                             );
-
+                            final (history, _) = ref.watch(
+                              chatNotifierProvider.select((p) {
+                                final list = p.getMessagesFor(
+                                  currentKey,
+                                  masterPubKeyHex: widget.recipientMasterPubKey,
+                                );
+                                return (list, list.length);
+                              }),
+                            );
+                            final messages = List<ChatMessage>.of(
+                              history,
+                              growable: false,
+                            );
+                            final indices = {
+                              for (var i = 0; i < messages.length; i++)
+                                messages[i].messageId: messages.length - 1 - i,
+                            };
                             if (messages.isEmpty) {
                               return _buildEmptyState(isDark);
                             }
 
                             // Inverted list: index 0 is the newest message
-                            final reversedMessages = messages.reversed.toList();
 
                             return ScrollConfiguration(
                               behavior: ScrollConfiguration.of(context)
@@ -1804,17 +1847,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   horizontal: _isDesktop ? 24 : 12,
                                   vertical: 10,
                                 ),
-                                itemCount: reversedMessages.length,
+                                itemCount: messages.length,
+                                findChildIndexCallback: (key) {
+                                  if (key is! ValueKey<String>) return null;
+                                  return indices[key.value];
+                                },
                                 itemBuilder: (context, index) {
-                                  final msg = reversedMessages[index];
+                                  final msg =
+                                      messages[messages.length - 1 - index];
                                   final isMine = msg.isMe;
 
                                   // Consecutive grouping detection:
                                   // The chronologically prior message is at index + 1 in a reversed list
-                                  final hasPrior =
-                                      index < reversedMessages.length - 1;
+                                  final hasPrior = index < messages.length - 1;
                                   final priorMsg = hasPrior
-                                      ? reversedMessages[index + 1]
+                                      ? messages[messages.length - 2 - index]
                                       : null;
                                   final isConsecutive =
                                       priorMsg != null &&
@@ -1834,8 +1881,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   final verticalMargin = isConsecutive
                                       ? 3.0
                                       : 10.0;
-                                  final itemKey =
-                                      'msg_${msg.messageId}_${msg.status.name}';
+                                  final itemKey = msg.messageId;
 
                                   return KeyedSubtree(
                                     key: ValueKey(itemKey),
@@ -1882,11 +1928,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                           padding: EdgeInsets.only(
                                             bottom: verticalMargin,
                                           ),
-                                          child: _buildMessageItem(
-                                            msg,
-                                            isMine,
-                                            isDark,
-                                            isConsecutive,
+                                          child: Consumer(
+                                            builder: (_, ref, _) {
+                                              ref.watch(
+                                                chatNotifierProvider.select(
+                                                  (_) => (msg.status, msg.text),
+                                                ),
+                                              );
+                                              return _buildMessageItem(
+                                                msg,
+                                                isMine,
+                                                isDark,
+                                                isConsecutive,
+                                              );
+                                            },
                                           ),
                                         ),
                                       ],
@@ -2521,27 +2576,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     final textStyle = TextStyle(fontSize: 15, height: 1.3, color: textColor);
 
-    final hasBlockFormatting =
-        msg.text.contains('\n') ||
-        msg.text.contains('```') ||
-        msg.text.trimLeft().startsWith('>') ||
-        RegExp(r'^\s*([-*•]|\d+\.)\s+', multiLine: true).hasMatch(msg.text);
-
-    final textScaler = MediaQuery.textScalerOf(context);
-    final textSpan = TextSpan(text: msg.text, style: textStyle);
-    final textPainter = TextPainter(
-      text: textSpan,
-      textDirection: TextDirection.ltr,
-      textScaler: textScaler,
-    )..layout(maxWidth: maxBubbleWidth - 26);
-
-    final isSingleLine =
-        !hasBlockFormatting && textPainter.computeLineMetrics().length <= 1;
-    final timestampWidth = textScaler.scale(70.0) + (isMine ? 20.0 : 0.0);
-    final fitsSingleLine =
-        isSingleLine &&
-        (textPainter.width + timestampWidth <= (maxBubbleWidth - 26));
-
     final timestampWidget = Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -2561,48 +2595,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ],
     );
 
-    Widget bubbleContent;
-    if (fitsSingleLine) {
-      bubbleContent = Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Flexible(
-            child: WhatsAppFormattedText(
-              text: msg.text,
-              baseStyle: textStyle,
-              isMine: isMine,
-              isDark: isDark,
-            ),
-          ),
-          const SizedBox(width: 8),
-          timestampWidget,
-        ],
-      );
-    } else {
-      bubbleContent = IntrinsicWidth(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            WhatsAppFormattedText(
-              text: msg.text,
-              baseStyle: textStyle,
-              isMine: isMine,
-              isDark: isDark,
-            ),
-            const SizedBox(height: 2),
-            Align(
-              alignment: Alignment.bottomRight,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 12.0),
-                child: timestampWidget,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
+    final body = WhatsAppFormattedText(
+      text: msg.text,
+      baseStyle: textStyle,
+      isMine: isMine,
+      isDark: isDark,
+    );
+    final bubbleContent = msg.text.contains('\n')
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [body, timestampWidget],
+          )
+        : Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            spacing: 8,
+            children: [body, timestampWidget],
+          );
 
     return Align(
       alignment: isMine ? Alignment.centerRight : Alignment.centerLeft,
@@ -2643,7 +2653,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Expanding Pill Message Composer (Floating without background bar)
   Widget _buildMessageComposer(bool isDark) {
     if (_isRecordingVoice) {
-      return _buildVoiceRecordingBar(isDark);
+      return ValueListenableBuilder<int>(
+        valueListenable: _recordingRevision,
+        builder: (_, _, _) => _buildVoiceRecordingBar(isDark),
+      );
     }
 
     final discoverState = ref.read(discoverNotifierProvider);

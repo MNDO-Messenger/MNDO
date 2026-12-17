@@ -1,3 +1,8 @@
+import 'dart:typed_data';
+
+import 'attachment_download_queue.dart';
+
+import 'dart:isolate';
 import 'dart:convert';
 import 'dart:io';
 
@@ -43,6 +48,16 @@ class MediaService {
   /// Generates a tiny, compressed, low-res preview thumbnail (~1KB Base64) for instant rendering
   String? generateMicroThumbnail(String imagePath) {
     try {
+      return _imagePreview(imagePath)?.thumbnail;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static ({String thumbnail, int width, int height})? _imagePreview(
+    String imagePath,
+  ) {
+    try {
       final file = File(imagePath);
       if (!file.existsSync()) return null;
       // Pre-check file size before reading into memory (BUG 9)
@@ -59,7 +74,11 @@ class MediaService {
       );
 
       final jpgBytes = img.encodeJpg(thumbnail, quality: 35);
-      return base64Encode(jpgBytes);
+      return (
+        thumbnail: base64Encode(jpgBytes),
+        width: decoded.width,
+        height: decoded.height,
+      );
     } catch (_) {
       return null;
     }
@@ -115,15 +134,34 @@ class MediaService {
     final nonce = _aesGcm.newNonce();
 
     // 2. Encrypt locally with AES-256-GCM
-    final rawBytes = await sourceFile.readAsBytes();
-    final secretBox = await _aesGcm.encrypt(
-      rawBytes,
-      secretKey: secretKey,
-      nonce: nonce,
-    );
-
-    final encryptedBytes = secretBox.cipherText;
-    final fileHashHex = crypto.sha256.convert(encryptedBytes).toString();
+    final (encryptedBytes, mac, fileHashHex) = await Isolate.run(() async {
+      final ciphertext = Uint8List(fileSize);
+      var offset = 0;
+      late Mac tag;
+      final chunks = AesGcm.with256bits().encryptStream(
+        File(localFilePath).openRead(),
+        secretKey: SecretKey(secretKeyBytes),
+        nonce: nonce,
+        onMac: (value) => tag = value,
+      );
+      await for (final chunk in chunks) {
+        if (offset + chunk.length > fileSize) {
+          throw const FileSystemException(
+            'Attachment changed during encryption',
+          );
+        }
+        ciphertext.setRange(offset, offset + chunk.length, chunk);
+        offset += chunk.length;
+      }
+      if (offset != fileSize) {
+        throw const FileSystemException('Attachment changed during encryption');
+      }
+      return (
+        ciphertext,
+        tag.bytes,
+        crypto.sha256.convert(ciphertext).toString(),
+      );
+    });
 
     // 3. Register in local cache for immediate sender instant playback/viewing
     String effectivePath = localFilePath;
@@ -156,19 +194,9 @@ class MediaService {
     );
 
     // 4. Generate instant micro-thumbnail for images
-    String? thumbnail;
-    int? width;
-    int? height;
-    if (inferredType == 'image') {
-      thumbnail = generateMicroThumbnail(effectivePath);
-      try {
-        final decoded = img.decodeImage(rawBytes);
-        if (decoded != null) {
-          width = decoded.width;
-          height = decoded.height;
-        }
-      } catch (_) {}
-    }
+    final preview = inferredType == 'image'
+        ? await Isolate.run(() => _imagePreview(effectivePath))
+        : null;
 
     final primaryUrl = 'https://blossom.primal.net/$fileHashHex';
 
@@ -178,14 +206,14 @@ class MediaService {
       url: primaryUrl,
       key: base64Encode(secretKeyBytes),
       nonce: base64Encode(nonce),
-      mac: base64Encode(secretBox.mac.bytes),
+      mac: base64Encode(mac),
       fileHash: fileHashHex,
       fileName: fileName,
       fileSize: fileSize,
       mimeType: mimeType,
-      thumbnail: thumbnail,
-      width: width,
-      height: height,
+      thumbnail: preview?.thumbnail,
+      width: preview?.width,
+      height: preview?.height,
       sentAt: sentAt ?? DateTime.now().millisecondsSinceEpoch,
       localPath: effectivePath,
       caption: caption,
@@ -211,18 +239,30 @@ class MediaService {
   Future<String?> downloadAndDecryptMedia(
     MediaPayload payload, {
     int? sessionGen,
-  }) async {
+  }) {
+    final generation = sessionGen ?? AccountSession.currentGeneration;
+    return AttachmentDownloadQueue.shared.run(
+      (
+        generation,
+        payload.runtimeType,
+        payload.fileHash,
+        payload.key,
+        payload.nonce,
+        payload.mac,
+        payload.url,
+      ),
+      generation,
+      () => _download(payload, sessionGen: generation),
+    );
+  }
+
+  Future<String?> _download(MediaPayload payload, {int? sessionGen}) async {
     // 1. Check if already in cache
     if (payload.fileHash.isNotEmpty) {
-      final cached = _cacheManager.getCachedFilePath(payload.fileHash);
-      if (cached != null && File(cached).existsSync()) {
-        await _cacheManager.touch(payload.fileHash);
-        return cached;
-      }
       final asyncCached = await _cacheManager.findCachedFilePath(
         payload.fileHash,
       );
-      if (asyncCached != null && File(asyncCached).existsSync()) {
+      if (asyncCached != null && await File(asyncCached).exists()) {
         await _cacheManager.touch(payload.fileHash);
         return asyncCached;
       }
@@ -264,25 +304,21 @@ class MediaService {
       }
 
       // 4. Cryptographic integrity check: verify SHA-256 against expected fileHash
-      final actualHash = crypto.sha256.convert(encryptedBytes).toString();
-      if (actualHash.toLowerCase() != payload.fileHash.toLowerCase()) {
-        AppLogger.warning(
-          '[MEDIA] SHA-256 hash mismatch! Expected: ${payload.fileHash}, got: $actualHash',
+      final decryptedBytes = await Isolate.run(() async {
+        if (crypto.sha256.convert(encryptedBytes).toString() !=
+            payload.fileHash.toLowerCase()) {
+          return null;
+        }
+        return AesGcm.with256bits().decrypt(
+          SecretBox(
+            encryptedBytes,
+            nonce: base64Decode(payload.nonce),
+            mac: Mac(base64Decode(payload.mac)),
+          ),
+          secretKey: SecretKey(base64Decode(payload.key)),
         );
-        return null;
-      }
-
-      // 5. Decrypt with AES-256-GCM
-      final secretBox = SecretBox(
-        encryptedBytes,
-        nonce: base64Decode(payload.nonce),
-        mac: Mac(base64Decode(payload.mac)),
-      );
-
-      final decryptedBytes = await _aesGcm.decrypt(
-        secretBox,
-        secretKey: SecretKey(base64Decode(payload.key)),
-      );
+      });
+      if (decryptedBytes == null) return null;
 
       if (sessionGen != null && !AccountSession.isGenerationValid(sessionGen)) {
         return null;

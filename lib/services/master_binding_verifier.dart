@@ -360,7 +360,7 @@ class MasterBindingVerifier {
     }
 
     // One-Time PreKeys structure and duplicate ID validation
-    final seenPreKeyIds = <int>{spkId};
+    final seenPreKeyIds = <int>{};
     final rawOtks = bundleMap['oneTimePreKeys'];
     if (rawOtks != null) {
       if (rawOtks is! List) {

@@ -63,23 +63,110 @@ class ChatRepository {
     _ensureActive();
     final messages = await db.getMessagesForChat(nostrPubKey);
     _ensureActive();
-    return messages.map((m) {
-      MessageStatus status = MessageStatus.sent;
-      try {
-        status = MessageStatus.values.byName(m.status);
-      } catch (_) {}
-      if (status == MessageStatus.sending) {
-        status = MessageStatus.failed;
-      }
-      return ChatMessage(
-        messageId: m.messageId,
-        text: m.messageText,
-        isMe: m.isMe,
-        timestamp: m.timestamp,
-        status: status,
-        replyToId: m.replyToId,
+    return messages.map(_toMessage).toList();
+  }
+
+  ChatMessage _toMessage(ChatMessageRecord m) {
+    MessageStatus status = MessageStatus.sent;
+    try {
+      status = MessageStatus.values.byName(m.status);
+    } catch (_) {}
+    if (status == MessageStatus.sending) {
+      status = MessageStatus.failed;
+    }
+    return ChatMessage(
+      messageId: m.messageId,
+      text: m.messageText,
+      isMe: m.isMe,
+      timestamp: m.timestamp,
+      status: status,
+      replyToId: m.replyToId,
+    );
+  }
+
+  Future<List<ChatMessage>> page(
+    String peer, {
+    ChatMessage? before,
+    int limit = 50,
+  }) async {
+    _ensureActive();
+    final query = db.select(db.chatMessages)
+      ..where((m) => m.nostrPubKeyHex.equals(peer));
+    if (before != null) {
+      query.where(
+        (m) =>
+            m.timestamp.isSmallerThanValue(before.timestamp) |
+            (m.timestamp.equals(before.timestamp) &
+                m.messageId.isSmallerThanValue(before.messageId)),
       );
-    }).toList();
+    }
+    query.orderBy([
+      (m) => OrderingTerm.desc(m.timestamp),
+      (m) => OrderingTerm.desc(m.messageId),
+    ]);
+    query.limit(limit);
+    final rows = await query.get();
+    _ensureActive();
+    return rows.map(_toMessage).toList();
+  }
+
+  Future<Map<String, ChatMessage>> latestByPeer() async {
+    _ensureActive();
+    final rows = await db
+        .customSelect(
+          'SELECT m.* FROM active_chats c JOIN chat_messages m ON m.id = '
+          '(SELECT id FROM chat_messages WHERE nostr_pub_key_hex = c.nostr_pub_key_hex '
+          'ORDER BY timestamp DESC, message_id DESC LIMIT 1)',
+        )
+        .get();
+    _ensureActive();
+    return {
+      for (final row in rows)
+        row.read<String>('nostr_pub_key_hex'): _toMessage(
+          db.chatMessages.map(row.data),
+        ),
+    };
+  }
+
+  Future<Map<String, int>> unreadByPeer() async {
+    _ensureActive();
+    final rows = await db
+        .customSelect(
+          "SELECT nostr_pub_key_hex, COUNT(*) AS n FROM chat_messages WHERE is_me = 0 AND status != 'read' GROUP BY nostr_pub_key_hex",
+        )
+        .get();
+    _ensureActive();
+    return {
+      for (final row in rows)
+        row.read<String>('nostr_pub_key_hex'): row.read<int>('n'),
+    };
+  }
+
+  Future<ChatMessage?> markIncomingRead(String peer) async {
+    _ensureActive();
+    return db.transaction(() async {
+      _ensureActive();
+      final table = db.chatMessages;
+      final latest =
+          await (db.select(table)
+                ..where(
+                  (m) => m.nostrPubKeyHex.equals(peer) & m.isMe.equals(false),
+                )
+                ..orderBy([
+                  (m) => OrderingTerm.desc(m.timestamp),
+                  (m) => OrderingTerm.desc(m.messageId),
+                ])
+                ..limit(1))
+              .getSingleOrNull();
+      await (db.update(table)..where(
+            (m) =>
+                m.nostrPubKeyHex.equals(peer) &
+                m.isMe.equals(false) &
+                m.status.equals('read').not(),
+          ))
+          .write(const ChatMessagesCompanion(status: Value('read')));
+      return latest == null ? null : _toMessage(latest);
+    });
   }
 
   Future<SaveMessageResult> saveMessage(
@@ -174,7 +261,19 @@ class ChatRepository {
     DateTime timestamp,
   ) async {
     _ensureActive();
-    final count = await db.markMessagesReadUpTo(peerNostrPubKey, timestamp);
+    final count = await db.transaction(() async {
+      final count = await db.markMessagesReadUpTo(peerNostrPubKey, timestamp);
+      await db.customStatement(
+        'DELETE FROM outbox_messages WHERE recipient_nostr_pub_key = ? AND message_id IN '
+        '(SELECT message_id FROM chat_messages WHERE nostr_pub_key_hex = ? AND is_me = 1 AND timestamp <= ?)',
+        [
+          peerNostrPubKey,
+          peerNostrPubKey,
+          timestamp.millisecondsSinceEpoch ~/ 1000,
+        ],
+      );
+      return count;
+    });
     _ensureActive();
     return count;
   }

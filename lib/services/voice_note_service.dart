@@ -1,3 +1,6 @@
+import 'attachment_download_queue.dart';
+
+import 'dart:isolate';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -333,9 +336,10 @@ class VoiceNoteService {
     int finalDurationMs = elapsedMs;
     try {
       final file = File(path);
-      if (file.existsSync() && file.lengthSync() <= 25 * 1024 * 1024) {
-        final bytes = file.readAsBytesSync();
-        final containerDur = parseAudioDurationMs(bytes);
+      if (await file.exists() && await file.length() <= 25 * 1024 * 1024) {
+        final containerDur = await Isolate.run(
+          () => parseAudioDurationMs(File(path).readAsBytesSync()),
+        );
         if (containerDur != null && containerDur > 200) {
           finalDurationMs = containerDur;
         }
@@ -672,12 +676,29 @@ class VoiceNoteService {
   Future<String?> downloadAndDecryptVoiceNote(
     VoiceNotePayload payload, {
     int? sessionGen,
-  }) async {
+  }) {
+    final generation = sessionGen ?? AccountSession.currentGeneration;
+    return AttachmentDownloadQueue.shared.run(
+      (
+        generation,
+        payload.runtimeType,
+        payload.fileHash,
+        payload.key,
+        payload.nonce,
+        payload.mac,
+        payload.url,
+      ),
+      generation,
+      () => _download(payload, sessionGen: generation),
+    );
+  }
+
+  Future<String?> _download(VoiceNotePayload payload, {int? sessionGen}) async {
     final cacheManager = VoiceNoteCacheManager();
 
     // 1. If already cached in cache manager, touch and return immediately
     if (payload.fileHash.isNotEmpty) {
-      final cached = cacheManager.getCachedFilePath(payload.fileHash);
+      final cached = await cacheManager.lookup(payload.fileHash);
       if (cached != null) {
         await cacheManager.touch(payload.fileHash);
         return cached;

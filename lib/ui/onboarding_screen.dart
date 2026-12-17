@@ -49,17 +49,25 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final chatProvider = ref.read(chatNotifierProvider);
     final discoverProvider = ref.read(discoverNotifierProvider);
     await chatProvider.loadInitialData();
-    chatProvider.startListeningForMessages();
-    await discoverProvider.loadState();
+    if (!mounted) return;
+    await discoverProvider.loadState(deferProfiles: true);
+    if (!mounted) return;
+    unawaited(
+      chatProvider.startListeningForMessages().catchError((Object _) {}),
+    );
 
     final auth = ref.read(authNotifierProvider);
     final signal = ref.read(signalMessagingServiceProvider);
     if (signal != null &&
         auth.signalIdentityKeyPair != null &&
         auth.signalRegistrationId != null) {
-      await signal.generateAndBroadcastPreKeys(
-        auth.signalIdentityKeyPair!,
-        auth.signalRegistrationId!,
+      unawaited(
+        signal
+            .generateAndBroadcastPreKeys(
+              auth.signalIdentityKeyPair!,
+              auth.signalRegistrationId!,
+            )
+            .then<void>((_) {}, onError: (Object _) {}),
       );
     }
   }
@@ -271,7 +279,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
     return Scaffold(
       body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 320),
+        duration: const Duration(milliseconds: 180),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
         child: _isLoading
@@ -290,7 +298,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     height: 360,
                     child: Center(
                       child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 450),
+                        duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOutCubic,
                         width: authState.mnemonic == null ? 400 : 480,
                         height: authState.mnemonic == null ? 320 : 360,
@@ -339,7 +347,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                     children: [
                                       AnimatedContainer(
                                         duration: const Duration(
-                                          milliseconds: 350,
+                                          milliseconds: 180,
                                         ),
                                         curve: Curves.easeOutCubic,
                                         width: authState.mnemonic == null
@@ -362,7 +370,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                       const SizedBox(width: 6),
                                       AnimatedContainer(
                                         duration: const Duration(
-                                          milliseconds: 350,
+                                          milliseconds: 180,
                                         ),
                                         curve: Curves.easeOutCubic,
                                         width: authState.mnemonic != null
@@ -390,7 +398,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                   curve: Curves.easeOutCubic,
                                   alignment: Alignment.topCenter,
                                   child: AnimatedSwitcher(
-                                    duration: const Duration(milliseconds: 400),
+                                    duration: const Duration(milliseconds: 180),
                                     switchInCurve: Curves.easeOutCubic,
                                     switchOutCurve: Curves.easeInCubic,
                                     layoutBuilder:
@@ -1182,78 +1190,43 @@ class MndoLoadingSplash extends StatefulWidget {
   State<MndoLoadingSplash> createState() => _MndoLoadingSplashState();
 }
 
-class _MndoLoadingSplashState extends State<MndoLoadingSplash>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _scaleAnimation;
-  late final Animation<double> _opacityAnimation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-
-    _scaleAnimation = Tween<double>(begin: 0.96, end: 1.02).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOutCubic),
-    );
-    _opacityAnimation = Tween<double>(begin: 0.85, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOutCubic),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
+class _MndoLoadingSplashState extends State<MndoLoadingSplash> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryColor = isDark ? Colors.white : const Color(0xFF6366F1);
 
     return Center(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          return Opacity(
-            opacity: _opacityAnimation.value,
-            child: Transform.scale(scale: _scaleAnimation.value, child: child),
-          );
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            // Clean Logo without any artificial border or stroke ring
-            SvgPicture.asset(
-              'assets/icon.svg',
-              width: 72,
-              height: 72,
-              colorFilter: ColorFilter.mode(primaryColor, BlendMode.srcIn),
-            ),
-            const SizedBox(height: 26),
-            // Minimal "Dot Dot" loading bar
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          // Clean Logo without any artificial border or stroke ring
+          SvgPicture.asset(
+            'assets/icon.svg',
+            width: 72,
+            height: 72,
+            colorFilter: ColorFilter.mode(primaryColor, BlendMode.srcIn),
+          ),
+          const SizedBox(height: 26),
+          // Minimal "Dot Dot" loading bar
+          if (!MediaQuery.disableAnimationsOf(context))
             MndoDotLoadingBar(color: primaryColor),
-            if (widget.message != null) ...[
-              const SizedBox(height: 18),
-              Text(
-                widget.message!,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  letterSpacing: 1.2,
-                  color: isDark
-                      ? const Color(0xFF71717A)
-                      : const Color(0xFFA1A1AA),
-                ),
+          if (widget.message != null) ...[
+            const SizedBox(height: 18),
+            Text(
+              widget.message!,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 1.2,
+                color: isDark
+                    ? const Color(0xFF71717A)
+                    : const Color(0xFFA1A1AA),
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

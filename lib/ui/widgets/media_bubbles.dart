@@ -47,39 +47,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   @override
   void initState() {
     super.initState();
-    _resolveInitialLocalPath();
     _checkLocalOrStartDownload();
-  }
-
-  void _resolveInitialLocalPath() {
-    // Only trust localPath for outgoing messages sent by the local user (BUG 9).
-    // Incoming messages from remote senders must resolve only through verified local cache.
-    if (widget.msg.isMe &&
-        widget.payload.localPath != null &&
-        widget.payload.localPath!.isNotEmpty) {
-      try {
-        final localFile = File(widget.payload.localPath!);
-        if (localFile.existsSync() && localFile.lengthSync() > 0) {
-          _localDecryptedPath = widget.payload.localPath;
-          return;
-        }
-      } catch (_) {}
-    }
-
-    if (widget.payload.fileHash.isNotEmpty) {
-      final cached = MediaCacheManager().getCachedFilePath(
-        widget.payload.fileHash,
-      );
-      if (cached != null) {
-        try {
-          final cachedFile = File(cached);
-          if (cachedFile.existsSync() && cachedFile.lengthSync() > 0) {
-            _localDecryptedPath = cached;
-            return;
-          }
-        } catch (_) {}
-      }
-    }
   }
 
   @override
@@ -87,23 +55,32 @@ class _MediaBubbleState extends State<MediaBubble> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.payload.fileHash != widget.payload.fileHash ||
         oldWidget.payload.localPath != widget.payload.localPath) {
-      _resolveInitialLocalPath();
+      _localDecryptedPath = null;
       _checkLocalOrStartDownload();
     }
   }
 
   Future<void> _checkLocalOrStartDownload() async {
-    if (_localDecryptedPath != null &&
-        File(_localDecryptedPath!).existsSync()) {
-      return;
+    final payload = widget.payload;
+    final local = payload.localPath;
+    if (widget.msg.isMe && local != null) {
+      try {
+        final size = await File(local).length();
+        if (!mounted || widget.payload.fileHash != payload.fileHash) return;
+        if (size > 0) {
+          setState(() => _localDecryptedPath = local);
+          return;
+        }
+      } catch (_) {}
     }
-
+    if (!mounted || widget.payload.fileHash != payload.fileHash) return;
     // Check async cache lookup
     if (widget.payload.fileHash.isNotEmpty) {
       final asyncCached = await MediaCacheManager().findCachedFilePath(
         widget.payload.fileHash,
       );
-      if (asyncCached != null && File(asyncCached).existsSync()) {
+      if (!mounted || widget.payload.fileHash != payload.fileHash) return;
+      if (asyncCached != null) {
         if (mounted) {
           setState(() {
             _localDecryptedPath = asyncCached;
@@ -134,7 +111,9 @@ class _MediaBubbleState extends State<MediaBubble> {
     });
 
     try {
-      final path = await MediaService().downloadAndDecryptMedia(widget.payload);
+      final payload = widget.payload;
+      final path = await MediaService().downloadAndDecryptMedia(payload);
+      if (!mounted || widget.payload.fileHash != payload.fileHash) return;
       if (mounted) {
         if (path != null && File(path).existsSync()) {
           setState(() {
@@ -268,8 +247,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   Widget _buildImageContent() {
     return GestureDetector(
       onTap: () {
-        if (_localDecryptedPath != null &&
-            File(_localDecryptedPath!).existsSync()) {
+        if (_localDecryptedPath != null) {
           Navigator.push(
             context,
             MaterialPageRoute(
@@ -290,10 +268,10 @@ class _MediaBubbleState extends State<MediaBubble> {
         alignment: Alignment.center,
         children: [
           // 1. Decrypted Full Image (if loaded)
-          if (_localDecryptedPath != null &&
-              File(_localDecryptedPath!).existsSync())
+          if (_localDecryptedPath != null)
             Image.file(
               File(_localDecryptedPath!),
+              cacheWidth: (320 * MediaQuery.devicePixelRatioOf(context)).ceil(),
               fit: BoxFit.cover,
               width: 320,
               height: 220,
@@ -358,8 +336,7 @@ class _MediaBubbleState extends State<MediaBubble> {
   }
 
   Widget _buildVideoContent() {
-    final hasLocalFile =
-        _localDecryptedPath != null && File(_localDecryptedPath!).existsSync();
+    final hasLocalFile = _localDecryptedPath != null;
 
     if (_isPlayingInline && hasLocalFile) {
       return _InlineVideoBubblePlayer(
@@ -541,8 +518,7 @@ class _MediaBubbleState extends State<MediaBubble> {
 
     return InkWell(
       onTap: () {
-        if (_localDecryptedPath != null &&
-            File(_localDecryptedPath!).existsSync()) {
+        if (_localDecryptedPath != null) {
           Navigator.push(
             context,
             MaterialPageRoute(

@@ -108,24 +108,7 @@ class _DiscoverScreenState extends ConsumerState<DiscoverScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final discoverProvider = ref.watch(discoverNotifierProvider);
     final query = _searchController.text.trim().toLowerCase();
-    final allUsers = discoverProvider.discoveredUsers;
-    final displayUsers = query.isEmpty
-        ? List<DiscoverUser>.from(allUsers)
-        : allUsers.where((user) {
-            return user.username.toLowerCase().contains(query) ||
-                (user.displayName != null &&
-                    user.displayName!.toLowerCase().contains(query)) ||
-                user.masterPubKeyHex.toLowerCase().contains(query) ||
-                user.nostrPubKeyHex.toLowerCase().contains(query);
-          }).toList();
-
-    // Sort: Online members on top, then by most recent activity
-    displayUsers.sort((a, b) {
-      if (a.isOnline != b.isOnline) {
-        return a.isOnline ? -1 : 1;
-      }
-      return b.lastSeen.compareTo(a.lastSeen);
-    });
+    final displayUsers = discoverProvider.search(query);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Discover')),

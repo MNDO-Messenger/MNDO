@@ -21,7 +21,7 @@ class QRSettingsScreen extends ConsumerStatefulWidget {
 class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
     with SingleTickerProviderStateMixin {
   TabController? _tabController;
-  MobileScannerController? _scannerController;
+  bool _scanTabVisible = false;
   bool _isProcessing = false;
 
   bool get _isDesktop =>
@@ -32,14 +32,18 @@ class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
     super.initState();
     if (!_isDesktop) {
       _tabController = TabController(length: 2, vsync: this);
-      _scannerController = MobileScannerController();
+      _tabController!.addListener(() {
+        final visible = _tabController!.index == 1;
+        if (visible != _scanTabVisible) {
+          setState(() => _scanTabVisible = visible);
+        }
+      });
     }
   }
 
   @override
   void dispose() {
     _tabController?.dispose();
-    _scannerController?.dispose();
     super.dispose();
   }
 
@@ -55,7 +59,9 @@ class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
         final mPubKey = parts[0].trim();
         final nPubKey = parts[1].trim();
 
-        if (mPubKey.length >= 64 && nPubKey.length >= 64) {
+        if (parts.length == 2 &&
+            RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(mPubKey) &&
+            RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(nPubKey)) {
           setState(() => _isProcessing = true);
 
           final authProvider = ref.read(authNotifierProvider);
@@ -66,10 +72,7 @@ class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
             return;
           }
 
-          Navigator.pop(context); // Close QR screen
-          Navigator.pop(context); // Close Settings screen
-
-          Navigator.push(
+          Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(
               builder: (context) => ChatScreen(
@@ -78,6 +81,7 @@ class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
                 recipientUsername: 'Unknown Scanned User',
               ),
             ),
+            (route) => route.isFirst,
           );
           return;
         }
@@ -143,10 +147,10 @@ class _QRSettingsScreenState extends ConsumerState<QRSettingsScreen>
   }
 
   Widget _buildScannerView() {
-    if (_scannerController == null) return const SizedBox.shrink();
+    if (!_scanTabVisible) return const SizedBox.shrink();
     return Stack(
       children: [
-        MobileScanner(controller: _scannerController!, onDetect: _onDetect),
+        MobileScanner(onDetect: _onDetect),
         Center(
           child: Container(
             width: 250,

@@ -102,7 +102,7 @@ class AuthProvider extends ChangeNotifier {
 
       final newGen = AccountSession.startNewSession();
       _nostr.initKeys(phrase, sessionGeneration: newGen);
-      await _nostr.connectToRelays();
+      // Connection starts with the account-scoped message subscription.
 
       if (mnemonic != phrase || !AccountSession.isGenerationValid(newGen)) {
         return;
@@ -181,7 +181,7 @@ class AuthProvider extends ChangeNotifier {
 
         final newGen = AccountSession.startNewSession();
         _nostr.initKeys(mnemonic!, sessionGeneration: newGen);
-        await _nostr.connectToRelays();
+        // Connection starts with the account-scoped message subscription.
 
         if (!AccountSession.isGenerationValid(newGen)) return false;
 

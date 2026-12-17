@@ -1,3 +1,5 @@
+import '../services/nostr_relay_service.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,7 +24,23 @@ class ChatListScreen extends ConsumerWidget {
     final chatProvider = ref.watch(chatNotifierProvider);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Chats'),
+        title: ValueListenableBuilder<NostrConnectionState>(
+          valueListenable: NostrRelayService().connectionState,
+          builder: (context, state, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Chats'),
+              if (state != NostrConnectionState.ready)
+                Text(
+                  state == NostrConnectionState.disconnected ||
+                          state == NostrConnectionState.failed
+                      ? 'Offline'
+                      : 'Connecting?',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+            ],
+          ),
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.explore),
@@ -82,19 +100,7 @@ class ChatListScreen extends ConsumerWidget {
           }
 
           final isDark = Theme.of(context).brightness == Brightness.dark;
-          final sortedChats = List<DiscoverUser>.from(chatProvider.activeChats);
-          sortedChats.sort((a, b) {
-            final historyA = chatProvider.chatHistories[a.nostrPubKeyHex];
-            final historyB = chatProvider.chatHistories[b.nostrPubKeyHex];
-            final timeA = (historyA != null && historyA.isNotEmpty)
-                ? historyA.last.timestamp
-                : a.lastSeen;
-            final timeB = (historyB != null && historyB.isNotEmpty)
-                ? historyB.last.timestamp
-                : b.lastSeen;
-            return timeB.compareTo(timeA); // Most recent message on top!
-          });
-
+          final sortedChats = chatProvider.activeChats;
           return ListView.builder(
             itemCount: sortedChats.length,
             itemBuilder: (context, index) {

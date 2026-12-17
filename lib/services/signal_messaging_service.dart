@@ -132,6 +132,10 @@ class SignalMessagingService {
   Timer? _periodicReplenishmentTimer;
   bool _isDisposed = false;
 
+  /// Detailed human-readable explanation of the most recent session establishment failure.
+  String? _lastSessionEstablishFailureDetail;
+  String? get lastSessionEstablishFailureDetail =>
+      _lastSessionEstablishFailureDetail;
   bool get isDisposed => _isDisposed;
   bool get isActive =>
       !_isDisposed && AccountSession.isGenerationValid(sessionGeneration);
@@ -578,6 +582,7 @@ class SignalMessagingService {
         // Prune expired private signed prekeys past the retention grace period
         await pruneExpiredSignedPreKeys(activeKeyId: candidateKeyId);
         _ensureActive();
+        _hasRegisteredReadyListener = false;
       } else {
         AppLogger.warning(
           '[SIGNAL] PreKey broadcast failed. Candidate Signed PreKey id=$candidateKeyId remains PENDING; previous active key retains CURRENT status.',
@@ -585,6 +590,7 @@ class SignalMessagingService {
         if (!_hasRegisteredReadyListener) {
           _hasRegisteredReadyListener = true;
           nostrService.addOnReadyListener(() {
+            _hasRegisteredReadyListener = false;
             generateAndBroadcastPreKeys(keyPair, regId);
           });
         }
@@ -619,6 +625,7 @@ class SignalMessagingService {
     _ensureActive();
     return withPeerLock(recipientNostrPubKey, () async {
       _ensureActive();
+      _lastSessionEstablishFailureDetail = null;
       if (!force) {
         final hasSession = await hasSignalSession(recipientNostrPubKey);
         if (hasSession) return true;
@@ -630,6 +637,11 @@ class SignalMessagingService {
       );
       _ensureActive();
       if (candidateBundles.isEmpty) {
+        _lastSessionEstablishFailureDetail =
+            '[DBG] No PreKey bundle found on Nostr relays for '
+            'nostrKey=${AppLogger.redactNostrKey(recipientNostrPubKey)}'
+            '${masterPubKeyHex != null ? ", masterKey=${AppLogger.redactMasterKey(masterPubKeyHex)}" : ""}'
+            '. Relay state: ${nostrService.state.name}';
         AppLogger.info("No PreKey bundle found for user on network!");
         return false;
       }
@@ -643,6 +655,7 @@ class SignalMessagingService {
       // Find the newest valid candidate (sorted by highest bundleEpoch descending)
       Map<String, dynamic>? selectedBundle;
       String? verifiedMasterKey;
+      final bundleRejectionReasons = <String>[];
 
       for (final candidate in candidateBundles) {
         _ensureActive();
@@ -667,10 +680,13 @@ class SignalMessagingService {
           continue;
         }
 
+        final targetNostrKey =
+            (candidate['_eventAuthor'] as String?) ?? recipientNostrPubKey;
+
         // 2. Authoritative verification of candidate against anti-rollback state, freshness, and signature
         final bindingResult = await masterBindingVerifier.verifyPreKeyBundle(
           expectedMasterPubKeyHex: expectedMaster,
-          recipientNostrPubKey: recipientNostrPubKey,
+          recipientNostrPubKey: targetNostrKey,
           bundleMap: candidate,
           eventAuthor: candidate['_eventAuthor'] as String?,
           storedEpoch: storedPeerState?.lastBundleEpoch,
@@ -686,6 +702,9 @@ class SignalMessagingService {
           );
           break; // Since candidateBundles is sorted by highest epoch descending, first valid is the highest!
         } else {
+          bundleRejectionReasons.add(
+            '${bindingResult.reason.name}: ${bindingResult.errorMessage}',
+          );
           AppLogger.warning(
             "SECURITY ALERT: PreKey bundle candidate rejected for ${AppLogger.redactNostrKey(recipientNostrPubKey)}: ${bindingResult.reason} (${bindingResult.errorMessage}).",
           );
@@ -693,6 +712,9 @@ class SignalMessagingService {
       }
 
       if (selectedBundle == null || verifiedMasterKey == null) {
+        _lastSessionEstablishFailureDetail =
+            '[DBG] ${candidateBundles.length} bundle candidate(s) fetched, all rejected: '
+            '${bundleRejectionReasons.isNotEmpty ? bundleRejectionReasons.join(" | ") : "(no detail)"}';
         AppLogger.warning(
           "SECURITY ALERT: No valid PreKey bundle candidate could be verified for ${AppLogger.redactNostrKey(recipientNostrPubKey)}. Aborting session establishment.",
         );
@@ -701,6 +723,8 @@ class SignalMessagingService {
 
       final bundleMap = selectedBundle;
       final expectedMaster = verifiedMasterKey;
+      final boundNostrKey =
+          (bundleMap['_eventAuthor'] as String?) ?? recipientNostrPubKey;
       AppLogger.debug(
         "PreKey bundle cryptographic binding verified successfully for ${AppLogger.redactNostrKey(recipientNostrPubKey)} (master: ${AppLogger.redactMasterKey(expectedMaster)})",
       );
@@ -708,13 +732,24 @@ class SignalMessagingService {
       // Persist the cryptographically verified peer identity binding (G2, IB-01, IB-08)
       await signalStore.saveVerifiedPeerIdentity(
         VerifiedPeerIdentity(
-          nostrPubKeyHex: recipientNostrPubKey,
+          nostrPubKeyHex: boundNostrKey,
           masterPubKeyHex: expectedMaster,
           signalIdentityKeyBase64: bundleMap['identityPubKey'] as String,
           verifiedAt: DateTime.now(),
           sessionGeneration: sessionGeneration,
         ),
       );
+      if (boundNostrKey != recipientNostrPubKey) {
+        await signalStore.saveVerifiedPeerIdentity(
+          VerifiedPeerIdentity(
+            nostrPubKeyHex: recipientNostrPubKey,
+            masterPubKeyHex: expectedMaster,
+            signalIdentityKeyBase64: bundleMap['identityPubKey'] as String,
+            verifiedAt: DateTime.now(),
+            sessionGeneration: sessionGeneration,
+          ),
+        );
+      }
       _ensureActive();
 
       try {
@@ -754,7 +789,7 @@ class SignalMessagingService {
           identityPubKey,
         );
 
-        final address = SignalProtocolAddress(recipientNostrPubKey, 1);
+        final address = SignalProtocolAddress(boundNostrKey, 1);
         final sessionBuilder = SessionBuilder(
           signalStore,
           signalStore,
@@ -767,12 +802,30 @@ class SignalMessagingService {
         if (force) {
           // Only delete stale session once we have confirmed a new PreKeyBundle has been downloaded
           await signalStore.deleteSession(address);
+          if (boundNostrKey != recipientNostrPubKey) {
+            await signalStore.deleteSession(
+              SignalProtocolAddress(recipientNostrPubKey, 1),
+            );
+          }
           _ensureActive();
         }
 
         try {
           _ensureActive();
           await sessionBuilder.processPreKeyBundle(preKeyBundle);
+          if (boundNostrKey != recipientNostrPubKey) {
+            final aliasAddress = SignalProtocolAddress(recipientNostrPubKey, 1);
+            final aliasBuilder = SessionBuilder(
+              signalStore,
+              signalStore,
+              signalStore,
+              signalStore,
+              aliasAddress,
+            );
+            try {
+              await aliasBuilder.processPreKeyBundle(preKeyBundle);
+            } catch (_) {}
+          }
           _ensureActive();
         } catch (e) {
           if (!isActive) {
@@ -822,6 +875,8 @@ class SignalMessagingService {
         );
         return true;
       } catch (e) {
+        _lastSessionEstablishFailureDetail =
+            '[DBG] SessionBuilder.processPreKeyBundle threw: $e';
         AppLogger.error("Failed to process PreKey Bundle: $e");
         return false;
       }

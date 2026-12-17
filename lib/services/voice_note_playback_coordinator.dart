@@ -1,3 +1,4 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 
 /// Contract for any audio client (e.g. voice note bubble) managed by the coordinator.
@@ -14,6 +15,28 @@ class VoiceNotePlaybackCoordinator {
   static final VoiceNotePlaybackCoordinator instance =
       VoiceNotePlaybackCoordinator._();
 
+  Future<void>? _audioSetup;
+  Future<void> _configureAudio() async {
+    // Configure AudioPlayer to output to loudspeaker / media stream by default
+    try {
+      await AudioPlayer.global.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: true,
+            stayAwake: true,
+            contentType: AndroidContentType.music,
+            usageType: AndroidUsageType.media,
+            audioFocus: AndroidAudioFocus.gain,
+          ),
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playback,
+            options: const {AVAudioSessionOptions.defaultToSpeaker},
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
+
   VoiceNotePlaybackClient? _activeClient;
 
   /// Returns the currently active playing client, if any.
@@ -21,6 +44,7 @@ class VoiceNotePlaybackCoordinator {
 
   /// Requests playback for [client]. Any previously playing client will be paused cleanly.
   Future<void> requestPlayback(VoiceNotePlaybackClient client) async {
+    await (_audioSetup ??= _configureAudio());
     final prev = _activeClient;
     _activeClient = client;
     if (prev != null && prev != client) {
@@ -43,6 +67,7 @@ class VoiceNotePlaybackCoordinator {
 
   /// Pauses any currently playing voice note across the entire app.
   Future<void> stopAll() async {
+    await (_audioSetup ??= _configureAudio());
     final prev = _activeClient;
     _activeClient = null;
     if (prev != null) {

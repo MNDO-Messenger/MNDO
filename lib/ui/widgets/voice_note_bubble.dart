@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform, File, Directory;
+import 'dart:io' show Platform, File;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:audioplayers/audioplayers.dart';
@@ -61,14 +61,7 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
     super.initState();
     _duration = Duration(milliseconds: widget.payload.durationMs);
 
-    _resolveLocalFilePath();
-
-    // Auto-fetch incoming or missing voice note in background
-    if (_localFilePath == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _startAutoDownload();
-      });
-    }
+    _resolveAndDownload();
 
     _stateSub = _player.onPlayerStateChanged.listen((state) {
       if (mounted) {
@@ -137,78 +130,32 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
     }
   }
 
-  void _resolveLocalFilePath() {
-    // 1. Check VoiceNoteCacheManager for active cached path
-    if (widget.payload.fileHash.isNotEmpty) {
-      final cached = VoiceNoteCacheManager().getCachedFilePath(
-        widget.payload.fileHash,
-      );
-      if (cached != null) {
-        _localFilePath = cached;
-        VoiceNoteCacheManager().touch(widget.payload.fileHash);
-        return;
-      }
+  Future<void> _resolveAndDownload() async {
+    final hash = widget.payload.fileHash;
+    await _resolveLocalFilePath();
+    if (mounted && widget.payload.fileHash == hash && _localFilePath == null) {
+      await _startAutoDownload();
     }
+  }
 
-    // 2. Check direct payload localPath (only for outgoing messages sent by local user - BUG 5)
-    if (widget.msg.isMe &&
-        widget.payload.localPath != null &&
-        widget.payload.localPath!.isNotEmpty) {
+  Future<void> _resolveLocalFilePath() async {
+    final payload = widget.payload;
+    final cache = VoiceNoteCacheManager();
+    String? path = await cache.lookup(payload.fileHash);
+    final source = payload.localPath;
+    if (!mounted || widget.payload.fileHash != payload.fileHash) return;
+    if (path == null && widget.msg.isMe && source != null) {
       try {
-        final localFile = File(widget.payload.localPath!);
-        if (localFile.existsSync() && localFile.lengthSync() > 0) {
-          _localFilePath = widget.payload.localPath;
-          if (widget.payload.fileHash.isNotEmpty) {
-            VoiceNoteCacheManager().registerFile(
-              fileHash: widget.payload.fileHash,
-              filePath: widget.payload.localPath!,
-            );
-          }
-          return;
-        }
+        if (await File(source).length() > 0) path = source;
       } catch (_) {}
     }
-
-    // 3. Fallback scan in temporary directories (including legacy vn_dec_ files)
-    if (widget.payload.fileHash.isNotEmpty) {
-      final searchDirs = <String>[];
-      if (VoiceNoteCacheManager.cachedCacheDirPath != null) {
-        searchDirs.add(VoiceNoteCacheManager.cachedCacheDirPath!);
-      }
-      if (VoiceNoteService.cachedTempDirPath != null) {
-        searchDirs.add(VoiceNoteService.cachedTempDirPath!);
-        searchDirs.add(
-          p.join(
-            VoiceNoteService.cachedTempDirPath!,
-            VoiceNoteCacheManager.cacheDirName,
-          ),
-        );
-      }
-      try {
-        searchDirs.add(Directory.systemTemp.path);
-      } catch (_) {}
-
-      for (final dir in searchDirs) {
-        try {
-          for (final prefix in ['vn_cache_', 'vn_dec_']) {
-            for (final ext in ['.m4a', '.wav']) {
-              final candidate = p.normalize(
-                p.join(dir, '$prefix${widget.payload.fileHash}$ext'),
-              );
-              if (File(candidate).existsSync() &&
-                  File(candidate).lengthSync() > 0) {
-                _localFilePath = candidate;
-                VoiceNoteCacheManager().registerFile(
-                  fileHash: widget.payload.fileHash,
-                  filePath: candidate,
-                );
-                return;
-              }
-            }
-          }
-        } catch (_) {}
-      }
+    if (!mounted ||
+        widget.payload.fileHash != payload.fileHash ||
+        path == null) {
+      return;
     }
+    setState(() => _localFilePath = path);
+    if (payload.fileHash.isNotEmpty) await cache.touch(payload.fileHash);
   }
 
   Future<void> _startAutoDownload() async {
@@ -218,10 +165,9 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
       _hasError = false;
     });
 
-    final path = await VoiceNoteService().downloadAndDecryptVoiceNote(
-      widget.payload,
-    );
-    if (!mounted) return;
+    final payload = widget.payload;
+    final path = await VoiceNoteService().downloadAndDecryptVoiceNote(payload);
+    if (!mounted || widget.payload.fileHash != payload.fileHash) return;
 
     if (path != null) {
       setState(() {
@@ -279,20 +225,12 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
         _isLoading = false;
       });
       updateKeepAlive();
-      _resolveLocalFilePath();
-      if (_localFilePath == null && !widget.isMine) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _startAutoDownload();
-        });
-      }
+      _resolveAndDownload();
     } else {
       if (widget.payload.durationMs != oldWidget.payload.durationMs) {
         setState(() {
           _duration = Duration(milliseconds: widget.payload.durationMs);
         });
-      }
-      if (_localFilePath == null) {
-        _resolveLocalFilePath();
       }
     }
   }
@@ -328,7 +266,8 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
 
     // If local file is missing, resolve or download
     if (_localFilePath == null) {
-      _resolveLocalFilePath();
+      await _resolveLocalFilePath();
+      if (!mounted) return;
       if (_localFilePath == null) {
         _playOnReady = true;
         _startAutoDownload();
@@ -487,8 +426,7 @@ class _VoiceNoteBubbleState extends State<VoiceNoteBubble>
     final isIncomingLoading =
         !widget.isMine &&
         (_isLoading || (_localFilePath == null && !_hasError));
-    final showPlaySpinner =
-        isIncomingLoading || (isSending && _localFilePath == null);
+    final showPlaySpinner = isIncomingLoading || (isSending && _localFilePath == null);
     final isActionableError = (isFailed && _localFilePath == null) || _hasError;
     final buttonColor = isActionableError
         ? const Color(0xFFEF4444)

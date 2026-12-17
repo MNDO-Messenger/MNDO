@@ -152,8 +152,8 @@ class MediaCacheManager {
   /// Asynchronous cache lookup ensuring directories are scanned for file without blocking UI thread.
   Future<String?> findCachedFilePath(String fileHash) async {
     if (fileHash.isEmpty) return null;
-    final syncHit = getCachedFilePath(fileHash);
-    if (syncHit != null) return syncHit;
+    final known = _memoryCache[fileHash];
+    if (known != null && await File(known).exists()) return known;
 
     try {
       final baseDir = await _getMediaDirectory();

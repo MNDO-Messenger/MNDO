@@ -11,7 +11,10 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "mndo/screen_security"
     private var methodChannel: MethodChannel? = null
-    private var screenCaptureCallback: Activity.ScreenCaptureCallback? = null
+    // CRITICAL: Type as Any? instead of Activity.ScreenCaptureCallback? so that Dalvik/ART
+    // on Android 13 and below (API < 34) does NOT attempt to resolve the missing API 34 class
+    // during MainActivity class verification, which causes a fatal NoClassDefFoundError on launch!
+    private var screenCaptureCallback: Any? = null
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -51,13 +54,11 @@ class MainActivity : FlutterActivity() {
     private fun setupScreenCaptureCallback() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
-                val callback = Activity.ScreenCaptureCallback {
+                screenCaptureCallback = ScreenCaptureApi34Helper.register(this) {
                     runOnUiThread {
                         methodChannel?.invokeMethod("onScreenshotDetected", null)
                     }
                 }
-                screenCaptureCallback = callback
-                registerScreenCaptureCallback(mainExecutor, callback)
             } catch (e: Throwable) {
                 android.util.Log.w("MainActivity", "Failed to register screen capture callback: ${e.message}")
             }
@@ -68,14 +69,32 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
                 screenCaptureCallback?.let {
-                    unregisterScreenCaptureCallback(it)
+                    ScreenCaptureApi34Helper.unregister(this, it)
                 }
             } catch (e: Throwable) {
                 android.util.Log.w("MainActivity", "Failed to unregister screen capture callback: ${e.message}")
             }
         }
+        screenCaptureCallback = null
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
         super.onDestroy()
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private object ScreenCaptureApi34Helper {
+        fun register(activity: Activity, onScreenshot: () -> Unit): Any {
+            val callback = Activity.ScreenCaptureCallback {
+                onScreenshot()
+            }
+            activity.registerScreenCaptureCallback(activity.mainExecutor, callback)
+            return callback
+        }
+
+        fun unregister(activity: Activity, callback: Any) {
+            if (callback is Activity.ScreenCaptureCallback) {
+                activity.unregisterScreenCaptureCallback(callback)
+            }
+        }
     }
 }

@@ -281,6 +281,34 @@ class VoiceNoteCacheManager {
     return null;
   }
 
+  Future<String?> lookup(String hash) async {
+    if (hash.isEmpty || !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hash)) {
+      return null;
+    }
+    await init();
+    final entry = _entries[hash];
+    if (entry != null && entry.isExpired(now: DateTime.now())) return null;
+    final cacheDir = await getCacheDirectory();
+    final tempDir = await getTempDirectory();
+    final paths = <String>{
+      ?entry?.path,
+      for (final dir in [cacheDir, tempDir])
+        for (final prefix in ['vn_cache_', 'vn_dec_'])
+          for (final ext in ['.m4a', '.wav'])
+            p.join(dir.path, '$prefix$hash$ext'),
+    };
+    for (final path in paths) {
+      final stat = await File(path).stat();
+      if (stat.type == FileSystemEntityType.file &&
+          stat.size > 0 &&
+          (entry?.path == path ||
+              DateTime.now().difference(stat.modified) <= defaultTtl)) {
+        return path;
+      }
+    }
+    return null;
+  }
+
   /// Registers or updates a cached plaintext voice note.
   Future<void> registerFile({
     required String fileHash,
@@ -403,14 +431,13 @@ class VoiceNoteCacheManager {
     try {
       final cacheDir = await getCacheDirectory();
       if (await cacheDir.exists()) {
-        final entities = cacheDir.listSync();
-        for (final entity in entities) {
+        await for (final entity in cacheDir.list(followLinks: false)) {
           if (entity is File) {
             final filename = p.basename(entity.path);
             if (filename == manifestFileName) continue;
             if (filename.startsWith('vn_cache_') ||
                 filename.startsWith('vn_dec_')) {
-              final stat = entity.statSync();
+              final stat = await entity.stat();
               final age = effectiveNow.difference(stat.modified);
               final threshold = maxAge ?? defaultTtl;
               if (age > threshold) {
@@ -429,13 +456,12 @@ class VoiceNoteCacheManager {
     try {
       final tempDir = await getTempDirectory();
       if (await tempDir.exists()) {
-        final entities = tempDir.listSync();
-        for (final entity in entities) {
+        await for (final entity in tempDir.list(followLinks: false)) {
           if (entity is File) {
             final filename = p.basename(entity.path);
             if (filename.startsWith('vn_rec_')) {
               // Orphaned recording file older than 10 minutes (or maxAge if shorter)
-              final stat = entity.statSync();
+              final stat = await entity.stat();
               final age = effectiveNow.difference(stat.modified);
               final recThreshold =
                   (maxAge != null && maxAge < orphanedRecordingTtl)
@@ -449,7 +475,7 @@ class VoiceNoteCacheManager {
               }
             } else if (filename.startsWith('vn_dec_') ||
                 filename.startsWith('vn_cache_')) {
-              final stat = entity.statSync();
+              final stat = await entity.stat();
               final age = effectiveNow.difference(stat.modified);
               final threshold = maxAge ?? defaultTtl;
               if (age > threshold) {

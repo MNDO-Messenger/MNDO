@@ -16,8 +16,6 @@ import 'services/media_cache_manager.dart';
 import 'services/window_title_bar_service.dart';
 import 'services/app_logger.dart';
 
-import 'package:audioplayers/audioplayers.dart';
-
 import 'ui/onboarding_screen.dart';
 
 void main() async {
@@ -27,29 +25,12 @@ void main() async {
   }
 
   // Crash-safe sensitive media lifecycle: purge stale/expired media and voice note plaintext files on startup (F5)
-  unawaited(VoiceNoteCacheManager().cleanupExpired());
-  unawaited(MediaCacheManager().cleanupExpired());
+  if (!kIsWeb) {
+    unawaited(VoiceNoteCacheManager().cleanupExpired());
+    unawaited(MediaCacheManager().cleanupExpired());
+  }
 
-  // Configure AudioPlayer to output to loudspeaker / media stream by default
-  try {
-    await AudioPlayer.global.setAudioContext(
-      AudioContext(
-        android: const AudioContextAndroid(
-          isSpeakerphoneOn: true,
-          stayAwake: true,
-          contentType: AndroidContentType.music,
-          usageType: AndroidUsageType.media,
-          audioFocus: AndroidAudioFocus.gain,
-        ),
-        iOS: AudioContextIOS(
-          category: AVAudioSessionCategory.playback,
-          options: const {AVAudioSessionOptions.defaultToSpeaker},
-        ),
-      ),
-    );
-  } catch (_) {}
-
-  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+  if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
     await windowManager.ensureInitialized();
     WindowOptions windowOptions = const WindowOptions(
       size: Size(800, 600),
@@ -83,7 +64,8 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       windowManager.addListener(this);
     }
     NostrRelayService().connectToRelays();
@@ -127,7 +109,8 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
   void dispose() {
     _windowStateDebounceTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       windowManager.removeListener(this);
     }
     super.dispose();
@@ -262,7 +245,8 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
   @override
   void onWindowFocus() async {
     AppLogger.debug('onWindowFocus triggered');
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       final isMin = await windowManager.isMinimized();
       if (!isMin) {
         final chatProvider = ref.read(chatNotifierProvider);
@@ -289,7 +273,8 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
   @override
   void onWindowEvent(String eventName) async {
     AppLogger.debug('Window event received: $eventName');
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       if (eventName == 'minimize') {
         _handleDesktopMinimized();
       } else if (eventName == 'restore' ||
@@ -310,7 +295,8 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       if (state == AppLifecycleState.resumed) {
         windowManager.isMinimized().then((isMin) {
           if (!isMin) {
@@ -335,8 +321,11 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
       if (chatProvider.activeChatUserId != null) {
         chatProvider.markChatAsRead(chatProvider.activeChatUserId!);
       }
+      final generation = AccountSession.currentGeneration;
       NostrRelayService().connectToRelays().then((_) {
-        if (mounted) {
+        if (mounted &&
+            AccountSession.isGenerationValid(generation) &&
+            ref.read(authNotifierProvider).isAuthenticated) {
           ref.read(chatNotifierProvider).startListeningForMessages();
           ref.read(discoverNotifierProvider).startDiscovery();
         }

@@ -38,6 +38,7 @@ import 'package:aisat_connect/services/master_binding_verifier.dart';
 import 'package:aisat_connect/services/signal_store.dart';
 import 'package:aisat_connect/services/account_session.dart';
 import 'package:aisat_connect/database/database.dart';
+import 'package:aisat_connect/database/connection/connection_native.dart';
 import 'package:aisat_connect/services/media_cache_manager.dart';
 import 'package:drift/native.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite3_raw;
@@ -1304,6 +1305,11 @@ void main() {
             ),
           );
 
+          // File lookup uses platform I/O, which needs a real event loop.
+          for (var i = 0; i < 50 && find.byIcon(Icons.play_arrow_rounded).evaluate().isEmpty; i++) {
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+            await tester.pump();
+          }
           // Sender with local file has play button immediately available (no blocking spinner on button)
           expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
           // The play button itself is NOT showing CircularProgressIndicator
@@ -7919,6 +7925,9 @@ class _MockNostrRelayServiceWithBundle implements NostrRelayService {
 
 class _MockNostrRelayServiceNoPrekeys implements NostrRelayService {
   @override
+  NostrConnectionState get state => NostrConnectionState.disconnected;
+
+  @override
   Future<Map<String, dynamic>?> fetchUserPrekeys(
     String nostrPubKeyHex, {
     String? masterPubKeyHex,
@@ -8239,6 +8248,12 @@ class MockChatProvider extends ChangeNotifier implements ChatProvider {
 class _MockChatRepo implements ChatRepository {
   @override
   int get sessionGeneration => AccountSession.currentGeneration;
+
+  @override
+  Future<List<ChatMessage>> page(String peer, {ChatMessage? before, int limit = 50}) async => savedMessages.where((m) => savedMessagePeers[m.messageId] == peer).take(limit).toList();
+
+  @override
+  Future<ChatMessage?> markIncomingRead(String peer) async => savedMessages.where((m) => !m.isMe && savedMessagePeers[m.messageId] == peer).lastOrNull;
 
   final List<OutboxRecord> outbox = [];
   final Map<String, String> messageStatuses = {};

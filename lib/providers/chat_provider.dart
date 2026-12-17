@@ -45,7 +45,6 @@ class ChatProvider extends ChangeNotifier {
   final Map<String, String> _lastReadReceiptSentMsgId = {};
 
   StreamSubscription<NostrEvent>? _globalMessageSubscription;
-  final Map<String, DateTime> _lastPeerRetryTime = {};
   MasterBindingVerifier masterBindingVerifier;
 
   final Set<String> _blockedUserPubKeys = {};
@@ -237,6 +236,8 @@ class ChatProvider extends ChangeNotifier {
   /// 2. Deletes all SQLite chat_messages and outbox_messages
   /// 3. Clears in-memory RAM history and unread counts
   Future<void> clearConversation(String peerNostrPubKey) async {
+    await _pageRequests[peerNostrPubKey];
+    await _pageRequests[_keyAliases[peerNostrPubKey]];
     // 1. Shred disk files and delete DB records
     await chatRepo.clearChatForPeer(peerNostrPubKey);
     final aliased = _keyAliases[peerNostrPubKey];
@@ -244,6 +245,10 @@ class ChatProvider extends ChangeNotifier {
       await chatRepo.clearChatForPeer(aliased);
     }
 
+    for (final key in {peerNostrPubKey, ?aliased}) {
+      _pageCursors.remove(key);
+      _finishedPages.remove(key);
+    }
     // 2. Clear RAM state
     chatHistories[peerNostrPubKey]?.clear();
     chatHistories.remove(peerNostrPubKey);
@@ -351,11 +356,11 @@ class ChatProvider extends ChangeNotifier {
 
   void _sortActiveChats() {
     activeChats.sort((a, b) {
-      final timeA = getLatestMessageTimestamp(a.nostrPubKeyHex);
-      final timeB = getLatestMessageTimestamp(b.nostrPubKeyHex);
-      if (timeA != timeB) {
-        return timeB.compareTo(timeA); // Newest message person on top
-      }
+      final timeA =
+          chatHistories[a.nostrPubKeyHex]?.lastOrNull?.timestamp ?? a.lastSeen;
+      final timeB =
+          chatHistories[b.nostrPubKeyHex]?.lastOrNull?.timestamp ?? b.lastSeen;
+      if (timeA != timeB) return timeB.compareTo(timeA);
       return b.lastSeen.compareTo(a.lastSeen);
     });
   }
@@ -363,11 +368,12 @@ class ChatProvider extends ChangeNotifier {
   Future<void> loadInitialData() async {
     try {
       activeChats = await chatRepo.getAllChats();
+      final latest = await chatRepo.latestByPeer();
       for (final user in activeChats) {
-        final msgs = await chatRepo.getMessagesForChat(user.nostrPubKeyHex);
-        msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-        chatHistories[user.nostrPubKeyHex] = msgs;
+        final msg = latest[user.nostrPubKeyHex];
+        chatHistories[user.nostrPubKeyHex] = [?msg];
       }
+      unreadCounts.addAll(await chatRepo.unreadByPeer());
       _sortActiveChats();
       notifyListeners();
       unawaited(drainOutbox());
@@ -376,7 +382,11 @@ class ChatProvider extends ChangeNotifier {
     }
   }
 
+  int? _listeningGeneration;
   Future<void> startListeningForMessages() async {
+    final gen = AccountSession.currentGeneration;
+    if (_listeningGeneration == gen) return;
+    _listeningGeneration = gen;
     // 1. Fetch timestamp of the latest message locally to sync offline messages
     DateTime? latestTimestamp;
     try {
@@ -389,6 +399,7 @@ class ChatProvider extends ChangeNotifier {
         ? latestTimestamp.subtract(const Duration(days: 7))
         : DateTime.now().subtract(const Duration(days: 30));
 
+    if (!AccountSession.isGenerationValid(gen)) return;
     // 2. Register with NostrRelayService subscription registry so that any reconnection
     // (network restoration, resume, force: true) automatically recreates this subscription!
     NostrRelayService().registerMessageSubscription(
@@ -397,8 +408,15 @@ class ChatProvider extends ChangeNotifier {
     );
 
     // 3. Connect or verify connection to relays and hook outbox drainer
-    NostrRelayService().addOnReadyListener(() => unawaited(drainOutbox()));
+    NostrRelayService().addOnReadyListener(() {
+      if (!AccountSession.isGenerationValid(gen)) return;
+      unawaited(drainOutbox());
+      if (activeChatUserId != null) {
+        unawaited(markChatAsRead(activeChatUserId!));
+      }
+    });
     await NostrRelayService().connectToRelays();
+    if (!AccountSession.isGenerationValid(gen)) return;
     _startOutboxPeriodicDrain();
     unawaited(drainOutbox());
 
@@ -407,7 +425,12 @@ class ChatProvider extends ChangeNotifier {
     signalService?.startPeriodicReplenishment();
   }
 
+  Timer? _messageRefresh;
+
   void stopListening() {
+    _messageRefresh?.cancel();
+    _messageRefresh = null;
+    _listeningGeneration = null;
     outboxDispatcher.stopPeriodicDrain();
     _globalMessageSubscription?.cancel();
     _globalMessageSubscription = null;
@@ -496,7 +519,7 @@ class ChatProvider extends ChangeNotifier {
         return chatHistories[user.nostrPubKeyHex]!;
       }
     }
-    return chatHistories[nostrPubKey] ?? [];
+    return chatHistories[nostrPubKey] ?? const <ChatMessage>[];
   }
 
   void updateUserPresence({
@@ -543,7 +566,9 @@ class ChatProvider extends ChangeNotifier {
         if (chatHistories.containsKey(oldKey)) {
           final existingHistory = chatHistories[nostrPubKeyHex] ?? [];
           final oldHistory = chatHistories[oldKey]!;
-          final merged = [...oldHistory, ...existingHistory];
+          final merged = {
+            for (final m in [...oldHistory, ...existingHistory]) m.messageId: m,
+          }.values.toList()..sort(_compareMessages);
           chatHistories[nostrPubKeyHex] = merged;
           chatHistories[oldKey] = merged; // Keep oldKey referencing merged history so active screens don't blank out
         }
@@ -598,17 +623,34 @@ class ChatProvider extends ChangeNotifier {
     final history = chatHistories[nostrPubKey]!;
 
     // Deduplication check: prevent duplicate bubbles if already in memory
-    final isDuplicate = history.any(
-      (m) =>
-          m.messageId == message.messageId ||
-          (m.isMe == message.isMe &&
-              m.text == message.text &&
-              m.timestamp.millisecondsSinceEpoch ==
-                  message.timestamp.millisecondsSinceEpoch),
-    );
-    if (!isDuplicate) {
-      history.add(message);
-      history.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    var low = 0;
+    var high = history.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (history[mid].timestamp.millisecondsSinceEpoch <
+          message.timestamp.millisecondsSinceEpoch) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    var insertAt = low;
+    for (
+      var i = low;
+      i < history.length &&
+          history[i].timestamp.millisecondsSinceEpoch ==
+              message.timestamp.millisecondsSinceEpoch;
+      i++
+    ) {
+      final other = history[i];
+      if (other.messageId == message.messageId ||
+          (other.isMe == message.isMe && other.text == message.text)) {
+        return result;
+      }
+      if (_compareMessages(other, message) <= 0) insertAt = i + 1;
+    }
+    {
+      history.insert(insertAt, message);
 
       // Check if this chat is active AND app is focused before skipping unread increment
       final isActiveChat =
@@ -620,8 +662,11 @@ class ChatProvider extends ChangeNotifier {
         unreadCounts[nostrPubKey] = (unreadCounts[nostrPubKey] ?? 0) + 1;
       }
 
-      _sortActiveChats();
-      notifyListeners();
+      _messageRefresh ??= Timer(const Duration(milliseconds: 16), () {
+        _messageRefresh = null;
+        _sortActiveChats();
+        notifyListeners();
+      });
     }
 
     return result;
@@ -691,6 +736,25 @@ class ChatProvider extends ChangeNotifier {
           if (status == 'read') {
             _lastReadReceiptSentMsgId.remove(recipientNostrPubKey);
             _lastReadReceiptSentMsgId.remove(activeKey);
+            final aliasedKey = _keyAliases[recipientNostrPubKey];
+            if (aliasedKey != null) {
+              _lastReadReceiptSentMsgId.remove(aliasedKey);
+            }
+            final currentGen = chatRepo.sessionGeneration;
+            Future.delayed(const Duration(seconds: 3), () {
+              if (AccountSession.isGenerationValid(currentGen) &&
+                  (activeChatUserId == recipientNostrPubKey ||
+                      activeChatUserId == activeKey ||
+                      (aliasedKey != null && activeChatUserId == aliasedKey))) {
+                unawaited(
+                  sendReceipt(
+                    recipientNostrPubKey: recipientNostrPubKey,
+                    targetMessageId: targetMessageId,
+                    status: status,
+                  ),
+                );
+              }
+            });
           }
           return;
         }
@@ -720,6 +784,24 @@ class ChatProvider extends ChangeNotifier {
       AppLogger.warning('sendReceipt error: $e');
       if (status == 'read') {
         _lastReadReceiptSentMsgId.remove(recipientNostrPubKey);
+        final aliasedKey = _keyAliases[recipientNostrPubKey];
+        if (aliasedKey != null) {
+          _lastReadReceiptSentMsgId.remove(aliasedKey);
+        }
+        final currentGen = chatRepo.sessionGeneration;
+        Future.delayed(const Duration(milliseconds: 2500), () {
+          if (AccountSession.isGenerationValid(currentGen) &&
+              (activeChatUserId == recipientNostrPubKey ||
+                  (aliasedKey != null && activeChatUserId == aliasedKey))) {
+            unawaited(
+              sendReceipt(
+                recipientNostrPubKey: recipientNostrPubKey,
+                targetMessageId: targetMessageId,
+                status: status,
+              ),
+            );
+          }
+        });
       }
     }
   }
@@ -816,8 +898,53 @@ class ChatProvider extends ChangeNotifier {
     return senderNostrPubKey;
   }
 
+  final _pageCursors = <String, ChatMessage>{};
+  final _finishedPages = <String>{};
+  final _pageRequests = <String, Future<void>>{};
+
+  Future<void> loadOlderMessages(String peer) {
+    final alias = _keyAliases[peer];
+    return Future.wait([
+      _loadOlderForKey(peer),
+      if (alias != null) _loadOlderForKey(alias),
+    ]).then((_) {});
+  }
+
+  Future<void> _loadOlderForKey(String peer) {
+    if (_finishedPages.contains(peer)) return Future.value();
+    return _pageRequests.putIfAbsent(
+      peer,
+      () => _loadPage(peer).whenComplete(() {
+        _pageRequests.remove(peer);
+      }),
+    );
+  }
+
+  Future<void> _loadPage(String peer) async {
+    final rows = await chatRepo.page(peer, before: _pageCursors[peer]);
+    if (rows.length < 50) _finishedPages.add(peer);
+    if (rows.isEmpty) return;
+    _pageCursors[peer] = rows.last;
+    final alias = _keyAliases[peer];
+    final history = chatHistories.putIfAbsent(
+      peer,
+      () => alias == null ? [] : chatHistories[alias] ?? [],
+    );
+    if (alias != null) chatHistories[alias] = history;
+    final ids = history.map((m) => m.messageId).toSet();
+    history.addAll(rows.where((m) => ids.add(m.messageId)));
+    history.sort(_compareMessages);
+    notifyListeners();
+  }
+
+  static int _compareMessages(ChatMessage a, ChatMessage b) {
+    final byTime = a.timestamp.compareTo(b.timestamp);
+    return byTime == 0 ? a.messageId.compareTo(b.messageId) : byTime;
+  }
+
   Future<void> markChatAsRead(String nostrPubKey) async {
     activeChatUserId = nostrPubKey;
+    if (!isAppFocused) return;
     unreadCounts.remove(nostrPubKey);
 
     // Also clear unread count for aliased keys
@@ -826,27 +953,28 @@ class ChatProvider extends ChangeNotifier {
       unreadCounts.remove(aliasedKey);
     }
 
-    if (!chatHistories.containsKey(nostrPubKey)) {
-      final msgs = await chatRepo.getMessagesForChat(nostrPubKey);
-      msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-      chatHistories[nostrPubKey] = msgs;
+    if (!_pageCursors.containsKey(nostrPubKey)) {
+      await loadOlderMessages(nostrPubKey);
     }
-
-    // Use getMessagesFor to resolve messages across aliased keys
-    final history = getMessagesFor(nostrPubKey);
-    final unreadIncoming = history
-        .where((m) => !m.isMe && m.status != MessageStatus.read)
-        .toList();
-    for (final msg in unreadIncoming) {
-      msg.status = MessageStatus.read;
-      unawaited(
-        chatRepo.updateMessageStatus(msg.messageId, MessageStatus.read),
-      );
+    if (activeChatUserId != nostrPubKey || !isAppFocused) return;
+    ChatMessage? latestIncoming;
+    for (final key in {nostrPubKey, ?aliasedKey}) {
+      final newest = await chatRepo.markIncomingRead(key);
+      if (newest != null &&
+          (latestIncoming == null ||
+              _compareMessages(newest, latestIncoming) > 0)) {
+        latestIncoming = newest;
+      }
+      for (final msg in getMessagesFor(key)) {
+        if (!msg.isMe) {
+          msg.status = MessageStatus.read;
+          if (latestIncoming == null ||
+              _compareMessages(msg, latestIncoming) > 0) {
+            latestIncoming = msg;
+          }
+        }
+      }
     }
-
-    // Telegram-style Cumulative Read Watermark:
-    // Only dispatch a single receipt acknowledging the latest incoming message
-    final latestIncoming = history.where((m) => !m.isMe).lastOrNull;
     if (latestIncoming != null &&
         _lastReadReceiptSentMsgId[nostrPubKey] != latestIncoming.messageId) {
       _lastReadReceiptSentMsgId[nostrPubKey] = latestIncoming.messageId;
@@ -1230,6 +1358,21 @@ class ChatProvider extends ChangeNotifier {
                 .firstOrNull;
           }
 
+          if (targetMsg == null && statusStr == 'delivered') {
+            final row = await chatRepo.getMessageByMessageId(targetId);
+            if (row != null &&
+                row.isMe &&
+                (row.nostrPubKeyHex == senderNostrPubKey ||
+                    row.nostrPubKeyHex == _keyAliases[senderNostrPubKey])) {
+              if (row.status != 'read') {
+                await chatRepo.updateMessageStatus(
+                  targetId,
+                  MessageStatus.delivered,
+                );
+              }
+              await chatRepo.deleteFromOutbox(targetId);
+            }
+          }
           if (statusStr == 'read') {
             DateTime? cutoff = targetMsg?.timestamp;
             if (cutoff == null) {
@@ -2525,7 +2668,6 @@ class ChatProvider extends ChangeNotifier {
 
   @visibleForTesting
   void clearPeerRetryThrottle() {
-    _lastPeerRetryTime.clear();
     outboxDispatcher.clearPeerRetryThrottle();
   }
 
@@ -2550,11 +2692,12 @@ class ChatProvider extends ChangeNotifier {
 
   void clearAllMemory() {
     activeChats.clear();
+    _pageCursors.clear();
+    _finishedPages.clear();
     chatHistories.clear();
     unreadCounts.clear();
     activeChatUserId = null;
     _lastResetTimestamps.clear();
-    _lastPeerRetryTime.clear();
     outboxDispatcher.clearPeerRetryThrottle();
     outboxDispatcher.stopPeriodicDrain();
     unawaited(VoiceNoteCacheManager().cleanupAll());

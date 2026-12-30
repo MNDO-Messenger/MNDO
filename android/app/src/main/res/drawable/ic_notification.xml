@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/icon.svg in white, as Android requires for the status bar -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="500"
+    android:viewportHeight="500">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M100,140 L250,240 L400,140 L400,220 L250,320 L100,220 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M100,235 L190,295 L190,375 Q190,381 184,385 L109,435 Q100,441 100,431 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M400,235 L310,295 L310,375 Q310,381 316,385 L391,435 Q400,441 400,431 Z" />
+</vector>

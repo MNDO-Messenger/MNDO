@@ -258,7 +258,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       VoiceNoteService().cancelRecording();
     }
     _controller.removeListener(_onTextChanged);
-    _chatProvider.clearActiveChat();
+    _chatProvider.clearActiveChat(widget.recipientNostrPubKey);
     _controller.dispose();
     _scrollController.dispose();
     _focusNode.dispose();

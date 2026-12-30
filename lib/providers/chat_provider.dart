@@ -9,6 +9,7 @@ import '../models/discover_user.dart';
 import '../models/chat_message.dart';
 import '../repositories/chat_repository.dart';
 import '../services/nostr_relay_service.dart';
+import '../services/notification_service.dart';
 import '../services/signal_messaging_service.dart';
 import '../services/master_binding_verifier.dart';
 import '../services/voice_note_service.dart';
@@ -258,6 +259,7 @@ class ChatProvider extends ChangeNotifier {
     chatHistories.remove(peerNostrPubKey);
     _olderMessages.remove(peerNostrPubKey);
     unreadCounts[peerNostrPubKey] = 0;
+    unawaited(NotificationService().clearChat(peerNostrPubKey));
     if (aliased != null) {
       chatHistories[aliased]?.clear();
       chatHistories.remove(aliased);
@@ -926,11 +928,13 @@ class ChatProvider extends ChangeNotifier {
   Future<void> markChatAsRead(String nostrPubKey) async {
     activeChatUserId = nostrPubKey;
     unreadCounts.remove(nostrPubKey);
+    unawaited(NotificationService().clearChat(nostrPubKey));
 
     // Also clear unread count for aliased keys
     final aliasedKey = _keyAliases[nostrPubKey];
     if (aliasedKey != null) {
       unreadCounts.remove(aliasedKey);
+      unawaited(NotificationService().clearChat(aliasedKey));
     }
 
     if (!chatHistories.containsKey(nostrPubKey)) {
@@ -969,8 +973,13 @@ class ChatProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void clearActiveChat() {
-    activeChatUserId = null;
+  /// Called when the chat with [nostrPubKey] closes. Another chat may already be
+  /// open by then, for example from a notification.
+  void clearActiveChat(String nostrPubKey) {
+    if (activeChatUserId == nostrPubKey ||
+        activeChatUserId == _keyAliases[nostrPubKey]) {
+      activeChatUserId = null;
+    }
   }
 
   void _logIdentityBindingViolation({
@@ -1621,6 +1630,14 @@ class ChatProvider extends ChangeNotifier {
         return false;
       }
       AppLogger.debug('[RECV] Message stored');
+      if (saveResult == SaveMessageResult.inserted && !isAppFocused) {
+        unawaited(
+          NotificationService().showMessage(
+            senderNostrPubKey,
+            unreadCount: unreadCounts[senderNostrPubKey] ?? 1,
+          ),
+        );
+      }
 
       // Target #9: Dispatch automatic delivery/read receipt
       if (incomingMsgId != null) {
@@ -2725,6 +2742,7 @@ class ChatProvider extends ChangeNotifier {
     chatHistories.clear();
     _olderMessages.clear();
     unreadCounts.clear();
+    unawaited(NotificationService().clearAll());
     activeChatUserId = null;
     _lastResetTimestamps.clear();
     _lastPeerRetryTime.clear();

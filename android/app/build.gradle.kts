@@ -51,10 +51,12 @@ val hasReleaseSigning = resolvedStoreFile != null &&
 
 android {
     namespace = "com.aisatconnect.aisat_connect"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications needs at least 37
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -92,6 +94,10 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
 // AND-REL-01: Strict Fail-Closed Enforcement and Keystore Hardening for Release Artifacts

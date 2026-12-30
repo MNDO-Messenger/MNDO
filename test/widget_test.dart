@@ -8272,7 +8272,7 @@ class MockChatProvider extends ChangeNotifier implements ChatProvider {
   Future<void> loadOlderMessages(String nostrPubKey) async {}
 
   @override
-  void clearActiveChat() {}
+  void clearActiveChat(String nostrPubKey) {}
 
   @override
   Future<void> updateChatUserProfile({

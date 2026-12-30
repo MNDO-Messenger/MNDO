@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -9,8 +10,10 @@ import 'package:window_manager/window_manager.dart';
 import 'package:video_player_win/video_player_win.dart';
 
 import 'core/providers.dart';
+import 'models/discover_user.dart';
 import 'services/account_session.dart';
 import 'services/nostr_relay_service.dart';
+import 'services/notification_service.dart';
 import 'services/voice_note_cache_manager.dart';
 import 'services/media_cache_manager.dart';
 import 'services/window_title_bar_service.dart';
@@ -18,6 +21,7 @@ import 'services/app_logger.dart';
 
 import 'package:audioplayers/audioplayers.dart';
 
+import 'ui/chat_screen.dart';
 import 'ui/onboarding_screen.dart';
 
 void main() async {
@@ -87,6 +91,12 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
     }
     NostrRelayService().connectToRelays();
     NostrRelayService().initConnectionListeners();
+    unawaited(
+      NotificationService().start(
+        nameOf: _contactName,
+        onOpenChat: _openChatFromNotification,
+      ),
+    );
 
     // Automatically start listening for messages if already authenticated
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -130,6 +140,56 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
       windowManager.removeListener(this);
     }
     super.dispose();
+  }
+
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  /// The name shown in the chat list. Contacts who are hidden stay anonymous.
+  String _contactName(String nostrPubKey) {
+    final chatUser = _findChat(nostrPubKey);
+    final discover = ref.read(discoverNotifierProvider);
+    final known =
+        (chatUser == null
+            ? null
+            : discover.findUserByMaster(chatUser.masterPubKeyHex)) ??
+        discover.findUser(nostrPubKey);
+    if (known != null && !known.isHidden) {
+      if (known.displayName?.isNotEmpty ?? false) return known.displayName!;
+      if (known.username.isNotEmpty) return known.username;
+    }
+    final id = chatUser?.masterPubKeyHex ?? nostrPubKey;
+    return 'Ghost #${id.substring(0, min(4, id.length))}';
+  }
+
+  DiscoverUser? _findChat(String nostrPubKey) => ref
+      .read(chatNotifierProvider)
+      .activeChats
+      .where((user) => user.nostrPubKeyHex == nostrPubKey)
+      .firstOrNull;
+
+  Future<void> _openChatFromNotification(String nostrPubKey) async {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      await windowManager.show(); // Also restores a minimized window
+      await windowManager.focus();
+    }
+    if (!mounted || !ref.read(authNotifierProvider).isAuthenticated) return;
+    final user = _findChat(nostrPubKey);
+    final navigator = _navigatorKey.currentState;
+    if (user == null || navigator == null) return;
+    if (ref.read(chatNotifierProvider).activeChatUserId == nostrPubKey) return;
+
+    navigator.popUntil((route) => route.isFirst);
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatScreen(
+            recipientMasterPubKey: user.masterPubKeyHex,
+            recipientNostrPubKey: user.nostrPubKeyHex,
+            recipientUsername: _contactName(nostrPubKey),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -364,6 +424,7 @@ class _AisatConnectAppState extends ConsumerState<AisatConnectApp>
     });
 
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'MNDO',
       themeMode: themeProvider.themeMode,

@@ -11,6 +11,7 @@ import '../core/providers.dart';
 import '../models/discover_user.dart';
 import '../models/chat_message.dart';
 import '../providers/chat_provider.dart';
+import '../services/media_picker.dart';
 import '../services/nostr_relay_service.dart';
 import '../services/signal_messaging_service.dart';
 import '../services/voice_note_service.dart';
@@ -3188,18 +3189,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Future<void> _pickAndSendMedia(String type) async {
     try {
-      XTypeGroup? typeGroup;
-      if (type == 'gallery') {
-        typeGroup = imagesAndVideosTypeGroup;
-      } else if (type == 'video') {
-        typeGroup = videosTypeGroup;
-      } else if (type == 'audio') {
-        typeGroup = audioTypeGroup;
-      } else {
-        typeGroup = documentsTypeGroup;
-      }
-
-      final files = await openFiles(acceptedTypeGroups: [typeGroup]);
+      final files = switch (type) {
+        'gallery' => await pickPhotosAndVideos(),
+        'video' => await pickVideos(),
+        'audio' => await openFiles(acceptedTypeGroups: [audioTypeGroup]),
+        _ => await openFiles(acceptedTypeGroups: [documentsTypeGroup]),
+      };
       if (files.isEmpty || !mounted) return;
 
       final outgoingItems = files.map(OutgoingMediaItem.fromFile).toList();

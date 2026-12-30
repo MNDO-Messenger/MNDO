@@ -393,6 +393,36 @@ void main() {
     );
 
     test(
+      'downloadEncryptedBlob stops an oversized body with no size header',
+      () async {
+        var chunksSent = 0;
+        Stream<List<int>> endless() async* {
+          while (chunksSent < 1000) {
+            chunksSent++;
+            yield List<int>.filled(1024, 7);
+          }
+        }
+
+        final mockClient = MockClient.streaming((request, _) async {
+          if (request.url.host == 'primary.example.com') {
+            return http.StreamedResponse(endless(), 200);
+          }
+          return http.StreamedResponse(Stream.value([1, 2, 3]), 200);
+        });
+
+        final result = await StorageRouter().downloadEncryptedBlob(
+          'https://primary.example.com/blob',
+          'hash123',
+          maxDownloadBytes: 4096,
+          client: mockClient,
+        );
+
+        expect(result, [1, 2, 3]);
+        expect(chunksSent, lessThan(10));
+      },
+    );
+
+    test(
       'downloadEncryptedBlob includes .bin and .txt mirror fallback candidates',
       () async {
         final attemptedUrls = <String>[];

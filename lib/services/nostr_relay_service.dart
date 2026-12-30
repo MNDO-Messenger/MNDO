@@ -82,6 +82,8 @@ class NostrRelayService {
     _nostrKeyPair = NostrKeyPairs(private: privateKeyHex);
     _activeSessionGeneration =
         sessionGeneration ?? AccountSession.currentGeneration;
+    // Logging out stops the watchdog, so start it again for the new account
+    if (_isWatchdogEnabled) _startWatchdog();
   }
 
   String get publicHex => _nostrKeyPair?.public ?? '';
@@ -242,6 +244,10 @@ class NostrRelayService {
 
   Timer? _retryTimer;
   Timer? _watchdogTimer;
+  bool _isWatchdogEnabled = false;
+
+  @visibleForTesting
+  bool get isWatchdogRunning => _watchdogTimer?.isActive ?? false;
 
   DateTime? _lastRelayActivity;
   DateTime? get lastRelayActivity => _lastRelayActivity;
@@ -394,6 +400,7 @@ class NostrRelayService {
 
   /// Cleanly closes all application subscriptions
   void disposeSubscriptions() {
+    _isWatchdogEnabled = false;
     _watchdogTimer?.cancel();
     _watchdogTimer = null;
     _retryTimer?.cancel();
@@ -722,6 +729,16 @@ class NostrRelayService {
       }
     });
 
+    enableWatchdog();
+  }
+
+  /// Keeps checking the connection for this account and any later one.
+  void enableWatchdog() {
+    _isWatchdogEnabled = true;
+    _startWatchdog();
+  }
+
+  void _startWatchdog() {
     _watchdogTimer?.cancel();
     _watchdogTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       final sessionGen = AccountSession.currentGeneration;

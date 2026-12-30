@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>MNDO uses the camera to scan a contact's QR code.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>MNDO uses your photo library to send the photos and videos you choose.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>MNDO uses the microphone to record voice messages.</string>
 	<key>UIApplicationSceneManifest</key>

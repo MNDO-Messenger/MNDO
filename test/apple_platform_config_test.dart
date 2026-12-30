@@ -49,6 +49,7 @@ void main() {
     final macos = File('macos/Runner/Info.plist').readAsStringSync();
     expect(ios, contains('<key>NSCameraUsageDescription</key>'));
     expect(ios, contains('<key>NSMicrophoneUsageDescription</key>'));
+    expect(ios, contains('<key>NSPhotoLibraryUsageDescription</key>'));
     expect(macos, contains('<key>NSMicrophoneUsageDescription</key>'));
   });
 

@@ -1150,7 +1150,7 @@ class SignalMessagingService {
                 (envelope.body['text'] ?? envelope.body['payload'])
                     as String? ??
                 rawDecrypted;
-          } else if (envelope.type == 'receipt') {
+          } else if (envelope.type == 'receipt' || envelope.type == 'control') {
             text = rawDecrypted;
           } else {
             text = envelope.body['text'] as String? ?? rawDecrypted;

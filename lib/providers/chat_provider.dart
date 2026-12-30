@@ -754,9 +754,50 @@ class ChatProvider extends ChangeNotifier {
     AppLogger.info(
       '[CHAT] Screenshot detected! Sending secure notification to ${AppLogger.redactNostrKey(recipientNostrPubKey)}',
     );
-    await sendControlMessage(
-      recipientNostrPubKey: recipientNostrPubKey,
-      control: 'SCREENSHOT_TAKEN',
+    final signal = signalService;
+    if (signal == null) return;
+    try {
+      for (final key in {
+        recipientNostrPubKey,
+        ?_keyAliases[recipientNostrPubKey],
+      }) {
+        if (isUserBlocked(key) || isPeerIdentityBlocked(key)) continue;
+        if (!await signal.canSendToPeer(key)) continue;
+        // Never sent unencrypted: relays must not learn about screenshots
+        await signal.sendMessage(
+          key,
+          ChatMessage.peerScreenshotNotice,
+          type: 'control',
+          extraBody: {'control': 'SCREENSHOT_TAKEN'},
+        );
+        return;
+      }
+      AppLogger.debug(
+        '[CHAT] Screenshot notice not sent: no encrypted session with peer',
+      );
+    } catch (e) {
+      AppLogger.warning('notifyScreenshotTaken error: $e');
+    }
+  }
+
+  Future<void> _recordPeerScreenshot(
+    String senderNostrPubKey,
+    DateTime? takenAt,
+  ) async {
+    // Known contacts only (Anti-DoS / Anti-Spam)
+    final isKnownPeer =
+        chatHistories.containsKey(senderNostrPubKey) ||
+        activeChats.any((c) => c.nostrPubKeyHex == senderNostrPubKey);
+    if (!isKnownPeer || isUserBlocked(senderNostrPubKey)) {
+      AppLogger.debug(
+        '[RECV] Dropping SCREENSHOT_TAKEN from unknown or blocked peer ${AppLogger.redactNostrKey(senderNostrPubKey)}',
+      );
+      return;
+    }
+    await recordScreenshotTaken(
+      senderNostrPubKey,
+      isMe: false,
+      takenAt: takenAt,
     );
   }
 
@@ -1063,25 +1104,11 @@ class ChatProvider extends ChangeNotifier {
           }
           return true;
         } else if (control == 'SCREENSHOT_TAKEN') {
-          // Gate 1: Known Contact / Conversation Check (Anti-DoS / Anti-Spam)
-          final isKnownPeer =
-              chatHistories.containsKey(senderNostrPubKey) ||
-              activeChats.any((c) => c.nostrPubKeyHex == senderNostrPubKey);
-          if (!isKnownPeer || isUserBlocked(senderNostrPubKey)) {
-            AppLogger.debug(
-              '[RECV] Dropping SCREENSHOT_TAKEN from unknown or blocked peer ${AppLogger.redactNostrKey(senderNostrPubKey)}',
-            );
-            return true;
-          }
-
-          AppLogger.info(
-            '[RECV] SCREENSHOT_TAKEN notification from ${AppLogger.redactNostrKey(senderNostrPubKey)}',
-          );
+          // Older app versions still send this notice unencrypted
           final sentAt = map['sentAt'];
-          await recordScreenshotTaken(
+          await _recordPeerScreenshot(
             senderNostrPubKey,
-            isMe: false,
-            takenAt: sentAt is int
+            sentAt is int
                 ? DateTime.fromMillisecondsSinceEpoch(sentAt)
                 : event.createdAt,
           );
@@ -1256,6 +1283,14 @@ class ChatProvider extends ChangeNotifier {
 
       // Target #9: Process receipt envelopes without creating chat bubbles
       final receiptEnvelope = MndoMessageEnvelope.tryParse(plaintext);
+      if (receiptEnvelope != null && receiptEnvelope.type == 'control') {
+        if (receiptEnvelope.senderMasterPubKey ==
+                verifiedIdentity.masterPubKeyHex &&
+            receiptEnvelope.body['control'] == 'SCREENSHOT_TAKEN') {
+          await _recordPeerScreenshot(senderNostrPubKey, sentAt);
+        }
+        return true;
+      }
       if (receiptEnvelope != null && receiptEnvelope.type == 'receipt') {
         if (!AccountSession.isGenerationValid(sessionGen)) return false;
         if (receiptEnvelope.senderMasterPubKey !=

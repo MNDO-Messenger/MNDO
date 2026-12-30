@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:video_player/video_player.dart';
 
 import '../../core/media_type_groups.dart';
+import '../../services/media_picker.dart';
 
 /// Data model representing a pending outgoing media item in the preview queue.
 class OutgoingMediaItem {
@@ -125,9 +126,12 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
 
   Future<void> _pickMoreMedia() async {
     try {
-      final newFiles = await openFiles(
-        acceptedTypeGroups: [mediaAndDocumentsTypeGroup],
+      final isPhotosOnly = _items.every(
+        (item) => item.mediaType == 'image' || item.mediaType == 'video',
       );
+      final newFiles = Platform.isIOS && isPhotosOnly
+          ? await pickPhotosAndVideos()
+          : await openFiles(acceptedTypeGroups: [mediaAndDocumentsTypeGroup]);
       if (newFiles.isEmpty || !mounted) return;
 
       final newItems = newFiles.map(OutgoingMediaItem.fromFile).toList();

@@ -87,6 +87,7 @@ class _CountingSignalService extends SignalMessagingService {
 
   int decryptCalls = 0;
   final List<String> receiptTargets = [];
+  final List<(String, Map<String, dynamic>?)> sent = [];
 
   @override
   Future<(String, String, DateTime?, String?, bool)?> decryptMessage(
@@ -107,6 +108,7 @@ class _CountingSignalService extends SignalMessagingService {
     Map<String, dynamic>? extraBody,
     String? replyToId,
   }) async {
+    sent.add((type, extraBody));
     if (type == 'receipt') {
       receiptTargets.add(extraBody?['targetId'] as String? ?? '');
     }
@@ -362,6 +364,39 @@ void main() {
       expect(bob.signal.decryptCalls, 1);
     });
 
+    test('screenshot notices are sent and received encrypted', () async {
+      final bobChat = bob.newChatProvider();
+      await bobChat.handleIncomingEventForTest(
+        await alice.encryptFor(bob, 'hello', 'hello-1'),
+      );
+
+      await alice.newChatProvider().notifyScreenshotTaken(bob.nostr);
+      final (type, body) = alice.signal.sent.single;
+      expect(type, 'control');
+      expect(body, {'control': 'SCREENSHOT_TAKEN'});
+
+      final (_, payload) = await alice.signal.prepareEncryptedPayload(
+        bob.nostr,
+        ChatMessage.peerScreenshotNotice,
+        type: type,
+        extraBody: body,
+      );
+      expect(jsonEncode(payload), isNot(contains('SCREENSHOT')));
+      await bobChat.handleIncomingEventForTest(alice.wrap(bob, payload));
+
+      final history = bobChat.getMessagesFor(alice.nostr);
+      expect(history, hasLength(2));
+      expect(history.where((m) => m.isScreenshotNotice), hasLength(1));
+    });
+
+    test(
+      'a screenshot notice is not sent without an encrypted session',
+      () async {
+        await alice.newChatProvider().notifyScreenshotTaken(bob.nostr);
+        expect(alice.signal.sent, isEmpty);
+      },
+    );
+
     test('a resent message is acknowledged only if it was saved', () async {
       final first = await alice.encryptFor(bob, 'saved', 'saved-1');
       final payload = jsonDecode(first.content!) as Map<String, dynamic>;
@@ -399,6 +434,26 @@ void main() {
       alice.signal.markIdentityBlockedForTesting(bob.nostr);
       expect(await alice.signal.computeSafetyNumber(bob.nostr), isNot(bobView));
     });
+  });
+
+  test('the connection watchdog runs again after logout and login', () async {
+    AccountSession.resetForTesting();
+    final nostr = NostrRelayService()
+      ..transportDisconnectOverride = () async {};
+    addTearDown(() {
+      nostr.disposeSubscriptions();
+      nostr.transportDisconnectOverride = null;
+    });
+
+    nostr.initKeys('aa' * 32);
+    nostr.enableWatchdog();
+    expect(nostr.isWatchdogRunning, isTrue);
+
+    await nostr.teardownSession();
+    expect(nostr.isWatchdogRunning, isFalse);
+
+    nostr.initKeys('bb' * 32);
+    expect(nostr.isWatchdogRunning, isTrue);
   });
 
   group('Sensitive clipboard', () {

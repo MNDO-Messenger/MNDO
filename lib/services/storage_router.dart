@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:crypto/crypto.dart' as crypto;
@@ -44,6 +45,22 @@ class BlossomServerMetric {
 /// Stage S2 Storage Router:
 /// Manages decentralized Blossom server pool with dynamic latency ranking,
 /// fast failover (1.5s circuit breaker), and BUD-11 cryptographic authorization.
+/// Reads a response body, or returns null once it grows past [maxBytes].
+Future<Uint8List?> _readBodyWithin(
+  http.StreamedResponse response,
+  int maxBytes,
+) async {
+  final body = BytesBuilder(copy: false);
+  await for (final chunk in response.stream.timeout(_bodyIdleTimeout)) {
+    if (body.length + chunk.length > maxBytes) return null;
+    body.add(chunk);
+  }
+  return body.takeBytes();
+}
+
+/// How long a download may stall before the next server is tried.
+const Duration _bodyIdleTimeout = Duration(seconds: 15);
+
 class StorageRouter {
   StorageRouter._internal() {
     _initServerMetrics();
@@ -353,6 +370,7 @@ class StorageRouter {
     Duration pollDelay = const Duration(milliseconds: 500),
     Duration downloadTimeout = const Duration(seconds: 6),
     Duration overallTimeout = const Duration(seconds: 30),
+    int maxDownloadBytes = 100 * 1024 * 1024,
     http.Client? client,
   }) async {
     final deadline = DateTime.now().add(overallTimeout);
@@ -426,13 +444,13 @@ class StorageRouter {
                 .send(request)
                 .timeout(effectiveTimeout);
 
-            // Response size bounding: max 100MB limit before buffering
-            const maxDownloadBytes = 100 * 1024 * 1024;
+            // Reject early when the server admits the file is too large
             if (streamed.contentLength != null &&
                 streamed.contentLength! > maxDownloadBytes) {
               AppLogger.warning(
-                '[STORAGE_ROUTER] Download rejected: Content-Length ${streamed.contentLength} exceeds 100MB',
+                '[STORAGE_ROUTER] Download rejected: Content-Length ${streamed.contentLength} exceeds $maxDownloadBytes bytes',
               );
+              permanentFailures.add(url);
               response = null;
               break;
             }
@@ -459,7 +477,16 @@ class StorageRouter {
               continue;
             }
 
-            response = await http.Response.fromStream(streamed);
+            // The size header is optional, so count the bytes as well
+            final body = await _readBodyWithin(streamed, maxDownloadBytes);
+            if (body == null) {
+              AppLogger.warning(
+                '[STORAGE_ROUTER] Download rejected: body exceeds $maxDownloadBytes bytes',
+              );
+              permanentFailures.add(url);
+            } else {
+              response = http.Response.bytes(body, streamed.statusCode);
+            }
             break;
           }
 

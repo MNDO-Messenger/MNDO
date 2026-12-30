@@ -94,14 +94,16 @@ class OutboxDispatcherService {
     final sessionGen = AccountSession.currentGeneration;
     if (_isDrainingOutbox) return;
     final signalService = getSignalService();
-    if (signalService == null || !AccountSession.isGenerationValid(sessionGen)) {
+    if (signalService == null ||
+        !AccountSession.isGenerationValid(sessionGen)) {
       return;
     }
     _isDrainingOutbox = true;
 
     try {
       final undelivered = await chatRepo.getPendingOutboxMessages();
-      if (undelivered.isEmpty || !AccountSession.isGenerationValid(sessionGen)) {
+      if (undelivered.isEmpty ||
+          !AccountSession.isGenerationValid(sessionGen)) {
         return;
       }
 
@@ -214,7 +216,8 @@ class OutboxDispatcherService {
   Future<void> retryUnacknowledgedForPeer(String recipientNostrPubKey) async {
     final sessionGen = AccountSession.currentGeneration;
     final signalService = getSignalService();
-    if (signalService == null || !AccountSession.isGenerationValid(sessionGen)) {
+    if (signalService == null ||
+        !AccountSession.isGenerationValid(sessionGen)) {
       return;
     }
     if (isPeerIdentityBlocked(recipientNostrPubKey)) {

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/providers.dart';
 import '../providers/auth_provider.dart';
 import '../services/account_session.dart';
+import '../services/background_connection_service.dart';
 import '../services/notification_service.dart';
 import '../services/screen_security_service.dart';
 import '../services/sensitive_clipboard.dart';
@@ -68,6 +69,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       );
     }
     unawaited(NotificationService().requestPermission());
+    unawaited(BackgroundConnectionService().restore());
   }
 
   Future<void> _checkExisting() async {

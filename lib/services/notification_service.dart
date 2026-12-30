@@ -22,6 +22,7 @@ class NotificationService {
   /// One notification per chat. The ids only mean something in this session.
   final Map<String, int> _idByChat = {};
   int _nextId = 1;
+  static const int _connectedId = 1000000;
 
   /// Runs calls in order, so that a chat being read always removes its
   /// notification.
@@ -106,6 +107,43 @@ class NotificationService {
           ),
         );
       });
+
+  /// Shows the permanent notification that Android requires while the app stays
+  /// connected in the background.
+  Future<void> showConnected() => _enqueue(() async {
+    if (!_isStarted) return;
+    await _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.startForegroundService(
+          id: _connectedId,
+          title: 'MNDO is connected',
+          body: 'Waiting for new messages',
+          notificationDetails: const AndroidNotificationDetails(
+            'connection',
+            'Background connection',
+            channelDescription: 'Shown while MNDO stays connected',
+            importance: Importance.low,
+            priority: Priority.low,
+            channelShowBadge: false,
+            showWhen: false,
+          ),
+          // Restarting without the app would show this but receive nothing
+          startType: AndroidServiceStartType.startNotSticky,
+          foregroundServiceTypes: {
+            AndroidServiceForegroundType.foregroundServiceTypeSpecialUse,
+          },
+        );
+  });
+
+  Future<void> hideConnected() => _enqueue(() async {
+    await _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.stopForegroundService();
+  });
 
   Future<void> clearChat(String nostrPubKey) => _enqueue(() async {
     final id = _idByChat.remove(nostrPubKey);

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/providers.dart';
 import '../services/account_session.dart';
+import '../services/background_connection_service.dart';
 import 'onboarding_screen.dart';
 import 'appearance_screen.dart';
 
@@ -48,6 +49,31 @@ class SettingsScreen extends ConsumerWidget {
                 },
               ),
             ),
+
+            if (BackgroundConnectionService().isSupported) ...[
+              const SizedBox(height: 12),
+              Container(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  color: Theme.of(context).cardTheme.color,
+                ),
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: BackgroundConnectionService().isEnabled,
+                  builder: (context, isEnabled, _) => SwitchListTile(
+                    title: const Text('Stay connected'),
+                    subtitle: const Text(
+                      'Get messages when MNDO is closed. Uses more battery.',
+                    ),
+                    secondary: const Icon(Icons.sync),
+                    value: isEnabled,
+                    onChanged: BackgroundConnectionService().setEnabled,
+                  ),
+                ),
+              ),
+            ],
 
             const SizedBox(height: 40),
 

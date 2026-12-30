@@ -19,6 +19,7 @@ import '../models/media_payload.dart';
 import '../models/verified_peer_identity.dart';
 import '../core/app_secure_storage.dart';
 import '../services/account_session.dart';
+import '../services/background_connection_service.dart';
 import '../services/media_service.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2743,6 +2744,7 @@ class ChatProvider extends ChangeNotifier {
     _olderMessages.clear();
     unreadCounts.clear();
     unawaited(NotificationService().clearAll());
+    unawaited(BackgroundConnectionService().stop());
     activeChatUserId = null;
     _lastResetTimestamps.clear();
     _lastPeerRetryTime.clear();

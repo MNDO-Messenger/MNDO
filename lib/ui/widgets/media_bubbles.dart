@@ -297,6 +297,9 @@ class _MediaBubbleState extends State<MediaBubble> {
               fit: BoxFit.cover,
               width: 320,
               height: 220,
+              // Decode at display size: full photos use far more memory
+              cacheWidth: (480 * MediaQuery.devicePixelRatioOf(context))
+                  .round(),
             )
           // 2. Micro Blurred Thumbnail placeholder (instant preview)
           else if (widget.payload.thumbnail != null &&

@@ -36,6 +36,14 @@ class ChatProvider extends ChangeNotifier {
   List<DiscoverUser> activeChats = [];
   Map<String, List<ChatMessage>> chatHistories = {};
   Map<String, int> unreadCounts = {};
+
+  /// How many messages of a chat are loaded at a time.
+  static const int messagePageSize = 50;
+
+  /// Where the messages that are not loaded yet start, for each chat that has
+  /// any.
+  final Map<String, MessageCursor> _olderMessages = {};
+  final Set<String> _loadingOlder = {};
   String? activeChatUserId;
   bool isAppFocused = true; // Track whether the app window is focused/visible
 
@@ -248,10 +256,12 @@ class ChatProvider extends ChangeNotifier {
     // 2. Clear RAM state
     chatHistories[peerNostrPubKey]?.clear();
     chatHistories.remove(peerNostrPubKey);
+    _olderMessages.remove(peerNostrPubKey);
     unreadCounts[peerNostrPubKey] = 0;
     if (aliased != null) {
       chatHistories[aliased]?.clear();
       chatHistories.remove(aliased);
+      _olderMessages.remove(aliased);
       unreadCounts[aliased] = 0;
     }
 
@@ -365,15 +375,64 @@ class ChatProvider extends ChangeNotifier {
     try {
       activeChats = await chatRepo.getAllChats();
       for (final user in activeChats) {
-        final msgs = await chatRepo.getMessagesForChat(user.nostrPubKeyHex);
-        msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-        chatHistories[user.nostrPubKeyHex] = msgs;
+        await _loadLatestMessages(user.nostrPubKeyHex);
       }
       _sortActiveChats();
       notifyListeners();
       unawaited(drainOutbox());
     } catch (e, st) {
       debugPrint('[CHAT_PROVIDER] Error loading initial chat data: $e\n$st');
+    }
+  }
+
+  Future<void> _loadLatestMessages(String nostrPubKey) async {
+    final page = await chatRepo.getMessagePage(
+      nostrPubKey,
+      limit: messagePageSize,
+    );
+    chatHistories[nostrPubKey] = page.messages;
+    _setOlderMessages(nostrPubKey, page.older);
+  }
+
+  void _setOlderMessages(String nostrPubKey, MessageCursor? older) {
+    if (older == null) {
+      _olderMessages.remove(nostrPubKey);
+    } else {
+      _olderMessages[nostrPubKey] = older;
+    }
+  }
+
+  /// Loads the next page of older messages, if there are any.
+  Future<void> loadOlderMessages(String nostrPubKey) async {
+    for (final key in {nostrPubKey, ?_keyAliases[nostrPubKey]}) {
+      final before = _olderMessages[key];
+      if (before == null || !_loadingOlder.add(key)) continue;
+      try {
+        final page = await chatRepo.getMessagePage(
+          key,
+          limit: messagePageSize,
+          before: before,
+        );
+        // The chat was cleared or reloaded in the meantime
+        if (_olderMessages[key] != before) continue;
+        _setOlderMessages(key, page.older);
+
+        final history = chatHistories[key];
+        if (history == null) continue;
+        final loadedIds = {for (final m in history) m.messageId};
+        for (final message in page.messages.reversed) {
+          if (loadedIds.contains(message.messageId)) continue;
+          final index = history.indexWhere(
+            (m) => !m.timestamp.isBefore(message.timestamp),
+          );
+          history.insert(index == -1 ? history.length : index, message);
+        }
+        notifyListeners();
+      } catch (e) {
+        AppLogger.warning('[CHAT] Could not load older messages: $e');
+      } finally {
+        _loadingOlder.remove(key);
+      }
     }
   }
 
@@ -544,7 +603,8 @@ class ChatProvider extends ChangeNotifier {
         if (chatHistories.containsKey(oldKey)) {
           final existingHistory = chatHistories[nostrPubKeyHex] ?? [];
           final oldHistory = chatHistories[oldKey]!;
-          final merged = [...oldHistory, ...existingHistory];
+          final merged = [...oldHistory, ...existingHistory]
+            ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
           chatHistories[nostrPubKeyHex] = merged;
           chatHistories[oldKey] = merged; // Keep oldKey referencing merged history so active screens don't blank out
         }
@@ -608,8 +668,10 @@ class ChatProvider extends ChangeNotifier {
                   message.timestamp.millisecondsSinceEpoch),
     );
     if (!isDuplicate) {
-      history.add(message);
-      history.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      final index = history.lastIndexWhere(
+        (m) => !m.timestamp.isAfter(message.timestamp),
+      );
+      history.insert(index + 1, message);
 
       // Check if this chat is active AND app is focused before skipping unread increment
       final isActiveChat =
@@ -872,9 +934,7 @@ class ChatProvider extends ChangeNotifier {
     }
 
     if (!chatHistories.containsKey(nostrPubKey)) {
-      final msgs = await chatRepo.getMessagesForChat(nostrPubKey);
-      msgs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-      chatHistories[nostrPubKey] = msgs;
+      await _loadLatestMessages(nostrPubKey);
     }
 
     // Use getMessagesFor to resolve messages across aliased keys
@@ -884,9 +944,10 @@ class ChatProvider extends ChangeNotifier {
         .toList();
     for (final msg in unreadIncoming) {
       msg.status = MessageStatus.read;
-      unawaited(
-        chatRepo.updateMessageStatus(msg.messageId, MessageStatus.read),
-      );
+    }
+    // Includes messages that are not loaded
+    for (final key in {nostrPubKey, ?aliasedKey}) {
+      unawaited(chatRepo.markIncomingRead(key));
     }
 
     // Telegram-style Cumulative Read Watermark:
@@ -1394,6 +1455,23 @@ class ChatProvider extends ChangeNotifier {
             }
             if (targetMsg != null) {
               await chatRepo.deleteFromOutbox(targetId);
+            } else {
+              // An older message that is not loaded
+              final record = await chatRepo.getMessageByMessageId(targetId);
+              if (!AccountSession.isGenerationValid(sessionGen)) return false;
+              if (record != null &&
+                  record.isMe &&
+                  (record.nostrPubKeyHex == senderNostrPubKey ||
+                      record.nostrPubKeyHex ==
+                          _keyAliases[senderNostrPubKey])) {
+                if (record.status != MessageStatus.read.name) {
+                  await chatRepo.updateMessageStatus(
+                    targetId,
+                    MessageStatus.delivered,
+                  );
+                }
+                await chatRepo.deleteFromOutbox(targetId);
+              }
             }
           }
         }
@@ -2645,6 +2723,7 @@ class ChatProvider extends ChangeNotifier {
   void clearAllMemory() {
     activeChats.clear();
     chatHistories.clear();
+    _olderMessages.clear();
     unreadCounts.clear();
     activeChatUserId = null;
     _lastResetTimestamps.clear();

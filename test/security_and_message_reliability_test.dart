@@ -397,6 +397,29 @@ void main() {
       },
     );
 
+    test('a delivery receipt works for a message that is not loaded', () async {
+      final aliceChat = alice.newChatProvider();
+      await ChatRepository(alice.db).saveMessage(
+        bob.nostr,
+        ChatMessage(
+          messageId: 'old-1',
+          text: 'old',
+          isMe: true,
+          timestamp: DateTime(2026),
+        ),
+      );
+      await bob.signal.fetchAndEstablishSession(alice.nostr);
+      final (_, payload) = await bob.signal.prepareEncryptedPayload(
+        alice.nostr,
+        '',
+        type: 'receipt',
+        extraBody: {'targetId': 'old-1', 'status': 'delivered'},
+      );
+      await aliceChat.handleIncomingEventForTest(bob.wrap(alice, payload));
+      final saved = await alice.db.getMessageByMessageId('old-1');
+      expect(saved!.status, 'delivered');
+    });
+
     test('a resent message is acknowledged only if it was saved', () async {
       final first = await alice.encryptFor(bob, 'saved', 'saved-1');
       final payload = jsonDecode(first.content!) as Map<String, dynamic>;

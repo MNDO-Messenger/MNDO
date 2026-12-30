@@ -1,15 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart' as crypto;
-import 'package:cryptography/cryptography.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
-import 'package:image/image.dart' as img;
 
 import '../models/media_payload.dart';
 import 'storage_router.dart';
 import 'media_cache_manager.dart';
+import 'media_crypto.dart';
 import 'account_session.dart';
 import 'app_logger.dart';
 
@@ -18,7 +16,6 @@ class MediaService {
   static final MediaService _instance = MediaService._internal();
   factory MediaService() => _instance;
 
-  final AesGcm _aesGcm = AesGcm.with256bits();
   final StorageRouter _router = StorageRouter();
   final MediaCacheManager _cacheManager = MediaCacheManager();
 
@@ -47,19 +44,7 @@ class MediaService {
       if (!file.existsSync()) return null;
       // Pre-check file size before reading into memory (BUG 9)
       if (file.lengthSync() > 20 * 1024 * 1024) return null;
-      final bytes = file.readAsBytesSync();
-      final decoded = img.decodeImage(bytes);
-      if (decoded == null) return null;
-
-      // Resize to max 32x32 for ultra-lightweight instant blurry placeholder preview
-      final thumbnail = img.copyResize(
-        decoded,
-        width: decoded.width > decoded.height ? 32 : null,
-        height: decoded.height >= decoded.width ? 32 : null,
-      );
-
-      final jpgBytes = img.encodeJpg(thumbnail, quality: 35);
-      return base64Encode(jpgBytes);
+      return createImagePreview(file.readAsBytesSync())?.thumbnail;
     } catch (_) {
       return null;
     }
@@ -109,21 +94,12 @@ class MediaService {
       return null;
     }
 
-    // 1. Generate one-time 256-bit AES key and 96-bit nonce
-    final secretKey = await _aesGcm.newSecretKey();
-    final secretKeyBytes = await secretKey.extractBytes();
-    final nonce = _aesGcm.newNonce();
-
-    // 2. Encrypt locally with AES-256-GCM
-    final rawBytes = await sourceFile.readAsBytes();
-    final secretBox = await _aesGcm.encrypt(
-      rawBytes,
-      secretKey: secretKey,
-      nonce: nonce,
+    // 1-2. Encrypt with a one-time AES-256-GCM key, off the UI thread
+    final encrypted = await encryptMediaFile(
+      localFilePath,
+      isImage: inferredType == 'image',
     );
-
-    final encryptedBytes = secretBox.cipherText;
-    final fileHashHex = crypto.sha256.convert(encryptedBytes).toString();
+    final fileHashHex = encrypted.fileHash;
 
     // 3. Register in local cache for immediate sender instant playback/viewing
     String effectivePath = localFilePath;
@@ -155,43 +131,28 @@ class MediaService {
       filePath: effectivePath,
     );
 
-    // 4. Generate instant micro-thumbnail for images
-    String? thumbnail;
-    int? width;
-    int? height;
-    if (inferredType == 'image') {
-      thumbnail = generateMicroThumbnail(effectivePath);
-      try {
-        final decoded = img.decodeImage(rawBytes);
-        if (decoded != null) {
-          width = decoded.width;
-          height = decoded.height;
-        }
-      } catch (_) {}
-    }
-
     final primaryUrl = 'https://blossom.primal.net/$fileHashHex';
 
     final payload = MediaPayload(
       type: 'media',
       mediaType: inferredType,
       url: primaryUrl,
-      key: base64Encode(secretKeyBytes),
-      nonce: base64Encode(nonce),
-      mac: base64Encode(secretBox.mac.bytes),
+      key: base64Encode(encrypted.key),
+      nonce: base64Encode(encrypted.nonce),
+      mac: base64Encode(encrypted.mac),
       fileHash: fileHashHex,
       fileName: fileName,
       fileSize: fileSize,
       mimeType: mimeType,
-      thumbnail: thumbnail,
-      width: width,
-      height: height,
+      thumbnail: encrypted.preview?.thumbnail,
+      width: encrypted.preview?.width,
+      height: encrypted.preview?.height,
       sentAt: sentAt ?? DateTime.now().millisecondsSinceEpoch,
       localPath: effectivePath,
       caption: caption,
     );
 
-    return (payload: payload, encryptedBytes: encryptedBytes);
+    return (payload: payload, encryptedBytes: encrypted.cipherText);
   }
 
   /// Uploads encrypted ciphertext bytes to the fastest Blossom server via StorageRouter
@@ -263,26 +224,20 @@ class MediaService {
         return null;
       }
 
-      // 4. Cryptographic integrity check: verify SHA-256 against expected fileHash
-      final actualHash = crypto.sha256.convert(encryptedBytes).toString();
-      if (actualHash.toLowerCase() != payload.fileHash.toLowerCase()) {
+      // 4-5. Verify the SHA-256 hash and decrypt, off the UI thread
+      final decryptedBytes = await decryptMedia(
+        encryptedBytes,
+        fileHash: payload.fileHash,
+        key: base64Decode(payload.key),
+        nonce: base64Decode(payload.nonce),
+        mac: base64Decode(payload.mac),
+      );
+      if (decryptedBytes == null) {
         AppLogger.warning(
-          '[MEDIA] SHA-256 hash mismatch! Expected: ${payload.fileHash}, got: $actualHash',
+          '[MEDIA] SHA-256 hash mismatch! Expected: ${payload.fileHash}',
         );
         return null;
       }
-
-      // 5. Decrypt with AES-256-GCM
-      final secretBox = SecretBox(
-        encryptedBytes,
-        nonce: base64Decode(payload.nonce),
-        mac: Mac(base64Decode(payload.mac)),
-      );
-
-      final decryptedBytes = await _aesGcm.decrypt(
-        secretBox,
-        secretKey: SecretKey(base64Decode(payload.key)),
-      );
 
       if (sessionGen != null && !AccountSession.isGenerationValid(sessionGen)) {
         return null;

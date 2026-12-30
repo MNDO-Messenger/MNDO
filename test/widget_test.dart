@@ -2628,7 +2628,31 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('took a screenshot'), findsNothing);
-        expect(find.byType(MediaBubble), findsOneWidget);
+        final bubble = find.byType(MediaBubble);
+        expect(bubble, findsOneWidget);
+
+        // Unrelated updates do not redraw the messages
+        final drawn = tester.widget(bubble);
+        final state = tester.state(bubble);
+        mockChat.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(tester.widget(bubble), same(drawn));
+
+        // Changes do, and keep the bubble with its loaded photo
+        final messages = mockChat.chatHistories['peer_nostr_image']!;
+        messages.first.status = MessageStatus.read;
+        mockChat.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(tester.widget(bubble), isNot(same(drawn)));
+        expect(tester.state(bubble), same(state));
+
+        messages.add(
+          ChatMessage(text: 'newer', isMe: false, timestamp: DateTime.now()),
+        );
+        mockChat.notifyListeners();
+        await tester.pumpAndSettle();
+        expect(find.text('newer', findRichText: true), findsOneWidget);
+        expect(tester.state(bubble), same(state));
       },
     );
 
@@ -8245,6 +8269,9 @@ class MockChatProvider extends ChangeNotifier implements ChatProvider {
   Future<void> markChatAsRead(String recipientPubKey) async {}
 
   @override
+  Future<void> loadOlderMessages(String nostrPubKey) async {}
+
+  @override
   void clearActiveChat() {}
 
   @override
@@ -8294,6 +8321,9 @@ class MockChatProvider extends ChangeNotifier implements ChatProvider {
 
 class _MockChatRepo implements ChatRepository {
   final Set<String> processedEventIds = {};
+
+  @override
+  Future<void> markIncomingRead(String nostrPubKey) async {}
 
   @override
   Future<bool> isEventProcessed(String eventId) async =>

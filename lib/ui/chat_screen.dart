@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1768,146 +1768,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 840),
-                        child: Consumer(
-                          builder: (context, ref, _) {
-                            final discoverState = ref.watch(
-                              discoverNotifierProvider,
-                            );
-                            final knownUser =
-                                discoverState.findUserByMaster(
-                                  widget.recipientMasterPubKey,
-                                ) ??
-                                discoverState.findUser(
-                                  widget.recipientNostrPubKey,
-                                );
-                            final currentKey =
-                                (knownUser != null &&
-                                    knownUser.nostrPubKeyHex.isNotEmpty)
-                                ? knownUser.nostrPubKeyHex
-                                : widget.recipientNostrPubKey;
-
-                            final messages = ref.watch(
-                              chatNotifierProvider.select(
-                                (provider) => provider
-                                    .getMessagesFor(
-                                      currentKey,
-                                      masterPubKeyHex:
-                                          widget.recipientMasterPubKey,
-                                    )
-                                    .toList(),
-                              ),
-                            );
-
-                            if (messages.isEmpty) {
-                              return _buildEmptyState(isDark);
-                            }
-
-                            // Inverted list: index 0 is the newest message
-                            final reversedMessages = messages.reversed.toList();
-
-                            return ScrollConfiguration(
-                              behavior: ScrollConfiguration.of(context)
-                                  .copyWith(scrollbars: false),
-                              child: ListView.builder(
-                                controller: _scrollController,
-                                reverse: true,
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: _isDesktop ? 24 : 12,
-                                  vertical: 10,
-                                ),
-                                itemCount: reversedMessages.length,
-                                itemBuilder: (context, index) {
-                                  final msg = reversedMessages[index];
-                                  final isMine = msg.isMe;
-
-                                  // Consecutive grouping detection:
-                                  // The chronologically prior message is at index + 1 in a reversed list
-                                  final hasPrior =
-                                      index < reversedMessages.length - 1;
-                                  final priorMsg = hasPrior
-                                      ? reversedMessages[index + 1]
-                                      : null;
-                                  final isConsecutive =
-                                      priorMsg != null &&
-                                      priorMsg.isMe == isMine;
-
-                                  // Date header detection:
-                                  // If there is no prior message (oldest in list), or the day changed from prior message
-                                  final showDateHeader =
-                                      priorMsg == null ||
-                                      priorMsg.timestamp.year !=
-                                          msg.timestamp.year ||
-                                      priorMsg.timestamp.month !=
-                                          msg.timestamp.month ||
-                                      priorMsg.timestamp.day !=
-                                          msg.timestamp.day;
-
-                                  final verticalMargin = isConsecutive
-                                      ? 3.0
-                                      : 10.0;
-                                  final itemKey =
-                                      'msg_${msg.messageId}_${msg.status.name}';
-
-                                  return KeyedSubtree(
-                                    key: ValueKey(itemKey),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (showDateHeader)
-                                          Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 14.0,
-                                            ),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 12,
-                                                    vertical: 4,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: isDark
-                                                    ? const Color(0xFF212121)
-                                                    : const Color(0xFFE4E4E7),
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                border: Border.all(
-                                                  color: borderColor,
-                                                  width: 0.8,
-                                                ),
-                                              ),
-                                              child: Text(
-                                                _formatDateSeparator(
-                                                  msg.timestamp,
-                                                ),
-                                                style: TextStyle(
-                                                  fontSize: 11.5,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: isDark
-                                                      ? const Color(0xFFD4D4D8)
-                                                      : const Color(0xFF3F3F46),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        Padding(
-                                          padding: EdgeInsets.only(
-                                            bottom: verticalMargin,
-                                          ),
-                                          child: _buildMessageItem(
-                                            msg,
-                                            isMine,
-                                            isDark,
-                                            isConsecutive,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
-                            );
-                          },
-                        ),
+                        child: _messageList ??= _buildMessageList(),
                       ),
                     ),
                   ),
@@ -1937,6 +1798,150 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ],
         ],
       ),
+    );
+  }
+
+  /// The same instance is reused, so the list is redrawn only when its messages
+  /// change and not whenever the rest of the screen does.
+  Widget? _messageList;
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _messageList = null;
+  }
+
+  Widget _buildMessageList() {
+    return Consumer(
+      builder: (context, ref, _) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final borderColor = isDark
+            ? const Color(0xFF2E2E2E)
+            : const Color(0xFFE4E4E7);
+        // The names are only used by notices, but must redraw them when they change
+        final (currentKey, _, _) = ref.watch(
+          discoverNotifierProvider.select((discover) {
+            final knownUser =
+                discover.findUserByMaster(widget.recipientMasterPubKey) ??
+                discover.findUser(widget.recipientNostrPubKey);
+            return (
+              (knownUser != null && knownUser.nostrPubKeyHex.isNotEmpty)
+                  ? knownUser.nostrPubKeyHex
+                  : widget.recipientNostrPubKey,
+              knownUser?.displayName,
+              knownUser?.username,
+            );
+          }),
+        );
+        final messages = ref
+            .watch(
+              chatNotifierProvider.select(
+                (provider) => _MessageSnapshot(
+                  provider.getMessagesFor(
+                    currentKey,
+                    masterPubKeyHex: widget.recipientMasterPubKey,
+                  ),
+                ),
+              ),
+            )
+            .messages;
+
+        if (messages.isEmpty) {
+          return _buildEmptyState(isDark);
+        }
+
+        // Inverted list: index 0 is the newest message
+        final reversedMessages = messages.reversed.toList();
+        final indexByKey = {
+          for (final (i, m) in reversedMessages.indexed)
+            'msg_${m.messageId}': i,
+        };
+
+        return ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: ListView.builder(
+            controller: _scrollController,
+            reverse: true,
+            padding: EdgeInsets.symmetric(
+              horizontal: _isDesktop ? 24 : 12,
+              vertical: 10,
+            ),
+            itemCount: reversedMessages.length,
+            // Keeps bubbles, and their loaded photos, when a message is added
+            findChildIndexCallback: (key) =>
+                indexByKey[(key as ValueKey<String>).value],
+            itemBuilder: (context, index) {
+              if (index >= reversedMessages.length - 10) {
+                unawaited(_chatProvider.loadOlderMessages(currentKey));
+              }
+              final msg = reversedMessages[index];
+              final isMine = msg.isMe;
+
+              // Consecutive grouping detection:
+              // The chronologically prior message is at index + 1 in a reversed list
+              final hasPrior = index < reversedMessages.length - 1;
+              final priorMsg = hasPrior ? reversedMessages[index + 1] : null;
+              final isConsecutive = priorMsg != null && priorMsg.isMe == isMine;
+
+              // Date header detection:
+              // If there is no prior message (oldest in list), or the day changed from prior message
+              final showDateHeader =
+                  priorMsg == null ||
+                  priorMsg.timestamp.year != msg.timestamp.year ||
+                  priorMsg.timestamp.month != msg.timestamp.month ||
+                  priorMsg.timestamp.day != msg.timestamp.day;
+
+              final verticalMargin = isConsecutive ? 3.0 : 10.0;
+              final itemKey = 'msg_${msg.messageId}';
+
+              return KeyedSubtree(
+                key: ValueKey(itemKey),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (showDateHeader)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 14.0),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF212121)
+                                : const Color(0xFFE4E4E7),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: borderColor, width: 0.8),
+                          ),
+                          child: Text(
+                            _formatDateSeparator(msg.timestamp),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: isDark
+                                  ? const Color(0xFFD4D4D8)
+                                  : const Color(0xFF3F3F46),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Padding(
+                      padding: EdgeInsets.only(bottom: verticalMargin),
+                      child: _buildMessageItem(
+                        msg,
+                        isMine,
+                        isDark,
+                        isConsecutive,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -2276,7 +2281,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   Widget _buildScreenshotNoticeBubble(ChatMessage msg, bool isDark) {
-    final discoverState = ref.watch(discoverNotifierProvider);
+    final discoverState = ref.read(discoverNotifierProvider);
     final knownUser =
         discoverState.findUser(widget.recipientNostrPubKey) ??
         discoverState.findUserByMaster(widget.recipientMasterPubKey);
@@ -3252,6 +3257,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       debugPrint('[MEDIA] Error picking/sending media: $e');
     }
   }
+}
+
+/// The messages of a chat as they were when it was drawn. Messages are changed in
+/// place, so what is visible is copied to notice a change.
+class _MessageSnapshot {
+  _MessageSnapshot(List<ChatMessage> source)
+    : messages = List.of(source),
+      _visible = [for (final m in source) (m.messageId, m.status, m.text)];
+
+  final List<ChatMessage> messages;
+  final List<(String, MessageStatus, String)> _visible;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _MessageSnapshot && listEquals(_visible, other._visible);
+
+  @override
+  int get hashCode => Object.hashAll(_visible);
 }
 
 class _PulsingRedDot extends StatefulWidget {

@@ -172,6 +172,10 @@ class AppDatabase extends _$AppDatabase {
         'CREATE TABLE IF NOT EXISTS processed_events ('
         'event_id TEXT NOT NULL PRIMARY KEY, processed_at INTEGER NOT NULL);',
       );
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_chat_messages_peer_time '
+        'ON chat_messages (nostr_pub_key_hex, timestamp, id);',
+      );
       // Must outlive the longest relay look-back (30 days).
       await customStatement(
         'DELETE FROM processed_events WHERE processed_at < ?;',
@@ -522,6 +526,42 @@ class AppDatabase extends _$AppDatabase {
                 OrderingTerm(expression: t.timestamp, mode: OrderingMode.asc),
           ]))
         .get();
+  }
+
+  /// Returns up to [limit] messages older than [before], newest first.
+  Future<List<ChatMessageRecord>> getMessagePage(
+    String nostrPubKey, {
+    required int limit,
+    ({DateTime timestamp, int id})? before,
+  }) {
+    _ensureActive();
+    final query = select(chatMessages)
+      ..where((t) => t.nostrPubKeyHex.equals(nostrPubKey))
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.timestamp),
+        (t) => OrderingTerm.desc(t.id),
+      ])
+      ..limit(limit);
+    if (before != null) {
+      query.where(
+        (t) =>
+            t.timestamp.isSmallerThanValue(before.timestamp) |
+            (t.timestamp.equals(before.timestamp) &
+                t.id.isSmallerThanValue(before.id)),
+      );
+    }
+    return query.get();
+  }
+
+  Future<int> markIncomingRead(String nostrPubKey) {
+    _ensureActive();
+    return (update(chatMessages)..where(
+          (t) =>
+              t.nostrPubKeyHex.equals(nostrPubKey) &
+              t.isMe.equals(false) &
+              t.status.equals('read').not(),
+        ))
+        .write(const ChatMessagesCompanion(status: Value('read')));
   }
 
   Future<void> insertMessage(Insertable<ChatMessageRecord> msg) {

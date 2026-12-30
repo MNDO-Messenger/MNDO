@@ -11,6 +11,9 @@ import '../services/app_logger.dart';
 
 enum SaveMessageResult { inserted, identicalDuplicate, conflictingId, failed }
 
+/// Marks a message in the stored history of a chat.
+typedef MessageCursor = ({DateTime timestamp, int id});
+
 class ChatRepository {
   final AppDatabase db;
   final int sessionGeneration;
@@ -63,23 +66,53 @@ class ChatRepository {
     _ensureActive();
     final messages = await db.getMessagesForChat(nostrPubKey);
     _ensureActive();
-    return messages.map((m) {
-      MessageStatus status = MessageStatus.sent;
-      try {
-        status = MessageStatus.values.byName(m.status);
-      } catch (_) {}
-      if (status == MessageStatus.sending) {
-        status = MessageStatus.failed;
-      }
-      return ChatMessage(
-        messageId: m.messageId,
-        text: m.messageText,
-        isMe: m.isMe,
-        timestamp: m.timestamp,
-        status: status,
-        replyToId: m.replyToId,
-      );
-    }).toList();
+    return messages.map(_toChatMessage).toList();
+  }
+
+  /// Returns the newest [limit] messages older than [before], oldest first.
+  /// [older] is where the next page starts, or null if this is the last one.
+  Future<({List<ChatMessage> messages, MessageCursor? older})> getMessagePage(
+    String nostrPubKey, {
+    required int limit,
+    MessageCursor? before,
+  }) async {
+    _ensureActive();
+    final records = await db.getMessagePage(
+      nostrPubKey,
+      limit: limit,
+      before: before,
+    );
+    _ensureActive();
+    return (
+      messages: records.reversed.map(_toChatMessage).toList(),
+      older: records.length < limit
+          ? null
+          : (timestamp: records.last.timestamp, id: records.last.id),
+    );
+  }
+
+  Future<void> markIncomingRead(String nostrPubKey) async {
+    _ensureActive();
+    await db.markIncomingRead(nostrPubKey);
+    _ensureActive();
+  }
+
+  static ChatMessage _toChatMessage(ChatMessageRecord m) {
+    MessageStatus status = MessageStatus.sent;
+    try {
+      status = MessageStatus.values.byName(m.status);
+    } catch (_) {}
+    if (status == MessageStatus.sending) {
+      status = MessageStatus.failed;
+    }
+    return ChatMessage(
+      messageId: m.messageId,
+      text: m.messageText,
+      isMe: m.isMe,
+      timestamp: m.timestamp,
+      status: status,
+      replyToId: m.replyToId,
+    );
   }
 
   Future<SaveMessageResult> saveMessage(

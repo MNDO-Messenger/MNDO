@@ -632,6 +632,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         .where((w) => w.isNotEmpty)
         .toList();
     final cleanMnemonic = words.join(' ');
+    final actionColor = isDark
+        ? const Color(0xFFD4D4D8)
+        : const Color(0xFF475569);
 
     return Column(
       key: const ValueKey('save_mnemonic_view'),
@@ -692,72 +695,12 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 ),
               ),
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFF10B981)
-                    .withValues(alpha: isDark ? 0.15 : 0.08),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: const Color(0xFF10B981)
-                      .withValues(alpha: isDark ? 0.35 : 0.20),
-                  width: 0.8,
-                ),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.lock_outline_rounded,
-                    size: 12,
-                    color: Color(0xFF10B981),
-                  ),
-                  SizedBox(width: 5),
-                  Text(
-                    'E2EE Vault',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF10B981),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
-        const SizedBox(height: 18),
-
-        // Minimal Security Key Badge
-        Center(
-          child: Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.1)
-                  : const Color(0xFF6366F1).withValues(alpha: 0.08),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.25)
-                    : const Color(0xFF6366F1).withValues(alpha: 0.20),
-                width: 1.2,
-              ),
-            ),
-            child: Center(
-              child: Icon(
-                Icons.vpn_key_rounded,
-                size: 25,
-                color: isDark ? Colors.white : const Color(0xFF6366F1),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
 
         Text(
-          'Secret Recovery Phrase',
+          'Save your 12 words',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
             fontWeight: FontWeight.w700,
@@ -769,7 +712,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10.0),
           child: Text(
-            'This 12-word master key is the only way to recover your account and messages. Keep it safe and private.',
+            'They are the only way to recover your account. Never share them.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
@@ -778,7 +721,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 14),
 
         // 12 Words Single Sentence Box (Minimal, sleek container)
         Container(
@@ -795,73 +738,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? Colors.white
-                              : const Color(0xFF6366F1),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '12-WORD MASTER KEY',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.0,
-                          color: isDark
-                              ? const Color(0xFFA1A1AA)
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-                  InkWell(
-                    onTap: () => setState(() => _isObscured = !_isObscured),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _isObscured
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                            size: 13,
-                            color: isDark
-                                ? const Color(0xFFD4D4D8)
-                                : const Color(0xFF475569),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _isObscured ? 'Reveal' : 'Hide',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: isDark
-                                  ? const Color(0xFFD4D4D8)
-                                  : const Color(0xFF475569),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
               SelectableText(
                 _isObscured
                     ? List.filled(
@@ -883,110 +759,37 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ),
         const SizedBox(height: 12),
 
-        // Minimal Outlined Copy Button
-        OutlinedButton.icon(
-          onPressed: () => _copyPhrase(authState.mnemonic ?? ''),
-          icon: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: _hasCopied
-                ? const Icon(
-                    Icons.check_circle_rounded,
-                    key: ValueKey('check'),
-                    color: Color(0xFF10B981),
-                    size: 16,
-                  )
-                : Icon(
-                    Icons.copy_rounded,
-                    key: const ValueKey('copy'),
-                    color: isDark
-                        ? const Color(0xFFA1A1AA)
-                        : const Color(0xFF64748B),
-                    size: 16,
-                  ),
-          ),
-          label: Text(
-            _hasCopied ? 'Copied to Clipboard!' : 'Copy 12 Words to Clipboard',
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-              color: _hasCopied
-                  ? const Color(0xFF10B981)
-                  : (isDark ? Colors.white : const Color(0xFF1E293B)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            TextButton.icon(
+              onPressed: () => setState(() => _isObscured = !_isObscured),
+              style: TextButton.styleFrom(foregroundColor: actionColor),
+              icon: Icon(
+                _isObscured
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 16,
+              ),
+              label: Text(_isObscured ? 'Show' : 'Hide'),
             ),
-          ),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            side: BorderSide(
-              color: _hasCopied
-                  ? const Color(0xFF10B981).withValues(alpha: 0.6)
-                  : (isDark
-                        ? const Color(0xFF27272A)
-                        : const Color(0xFFE2E8F0)),
-              width: 1.0,
+            const SizedBox(width: 12),
+            TextButton.icon(
+              onPressed: () => _copyPhrase(authState.mnemonic ?? ''),
+              style: TextButton.styleFrom(
+                foregroundColor: _hasCopied
+                    ? const Color(0xFF10B981)
+                    : actionColor,
+              ),
+              icon: Icon(
+                _hasCopied ? Icons.check_rounded : Icons.copy_rounded,
+                size: 16,
+              ),
+              label: Text(_hasCopied ? 'Copied' : 'Copy'),
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            backgroundColor: _hasCopied
-                ? const Color(0xFF10B981)
-                      .withValues(alpha: isDark ? 0.12 : 0.06)
-                : (isDark ? const Color(0xFF141418) : Colors.white),
-            elevation: 0,
-          ),
+          ],
         ),
         const SizedBox(height: 20),
-
-        // Crucial Security Rules (Minimal text, cool look, no card container)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.shield_outlined,
-                    size: 13,
-                    color: isDark
-                        ? const Color(0xFF94A3B8)
-                        : const Color(0xFF64748B),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Crucial Security Rules',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
-                      color: isDark
-                          ? const Color(0xFFA1A1AA)
-                          : const Color(0xFF64748B),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              _buildMinimalSecurityRule(
-                title: 'No password resets:',
-                text: 'MNDO is peer-to-peer. If lost, nobody can restore your account.',
-                isDark: isDark,
-              ),
-              const SizedBox(height: 7),
-              _buildMinimalSecurityRule(
-                title: 'Never share it:',
-                text: 'Anyone with this phrase can access your messages and identity.',
-                isDark: isDark,
-              ),
-              const SizedBox(height: 7),
-              _buildMinimalSecurityRule(
-                title: 'Write it down:',
-                text: 'Keep an offline physical copy or store in a secure password vault.',
-                isDark: isDark,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
 
         // Confirmation Row (Minimal ticking without card background)
         InkWell(
@@ -1023,7 +826,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'I have safely written down or saved my 12-word phrase.',
+                    'I saved my 12 words',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: _hasConfirmed
@@ -1109,7 +912,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   const SizedBox(width: 10),
                 ],
                 Text(
-                  _isContinuing ? 'Connecting to MNDO...' : 'Continue to MNDO',
+                  _isContinuing ? 'Connecting...' : 'Continue',
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 15,
@@ -1122,57 +925,6 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 ],
               ],
             ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMinimalSecurityRule({
-    required String title,
-    required String text,
-    required bool isDark,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 6, right: 8),
-          child: Container(
-            width: 4,
-            height: 4,
-            decoration: BoxDecoration(
-              color: (isDark ? Colors.white : const Color(0xFF6366F1))
-                  .withValues(alpha: isDark ? 0.8 : 0.6),
-              shape: BoxShape.circle,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: title,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: isDark
-                        ? const Color(0xFFE4E4E7)
-                        : const Color(0xFF1E293B),
-                  ),
-                ),
-                const TextSpan(text: ' '),
-                TextSpan(
-                  text: text,
-                  style: TextStyle(
-                    color: isDark
-                        ? const Color(0xFFA1A1AA)
-                        : const Color(0xFF64748B),
-                  ),
-                ),
-              ],
-            ),
-            style: const TextStyle(fontSize: 12, height: 1.4),
           ),
         ),
       ],

@@ -1551,10 +1551,13 @@ void main() {
     );
 
     testWidgets(
-      'OnboardingScreen displays Instagram/WhatsApp-style 12-word recovery phrase vault and features',
+      'OnboardingScreen shows a minimal recovery phrase step that fits a small phone',
       (tester) async {
         final mockAuth = MockAuthProvider();
         mockAuth.mnemonic = 'bundle cycle payment life uniform uncover ketchup own addict clump bread foot';
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
 
         await tester.pumpWidget(
           ProviderScope(
@@ -1565,46 +1568,41 @@ void main() {
         await tester.pump();
 
         // Header & Title
-        expect(find.text('Secret Recovery Phrase'), findsOneWidget);
-        expect(find.text('12-WORD MASTER KEY'), findsOneWidget);
-        expect(find.text('E2EE Vault'), findsOneWidget);
+        expect(find.text('Save your 12 words'), findsOneWidget);
+        expect(find.textContaining('only way to recover'), findsOneWidget);
+        expect(find.textContaining('Never share them'), findsOneWidget);
 
         // Single sentence phrase display
         expect(find.textContaining('bundle cycle payment'), findsOneWidget);
 
-        // Hide / Reveal
+        // Hide / Show
         expect(find.text('Hide'), findsOneWidget);
         await tester.tap(find.text('Hide'));
         await tester.pump();
-        expect(find.text('Reveal'), findsOneWidget);
+        expect(find.text('Show'), findsOneWidget);
         expect(find.textContaining('••••'), findsOneWidget);
 
-        // Reveal back
-        await tester.tap(find.text('Reveal'));
+        // Show again
+        await tester.tap(find.text('Show'));
         await tester.pump();
         expect(find.textContaining('bundle cycle payment'), findsOneWidget);
 
         // Copy Button
-        final copyFinder = find.text('Copy 12 Words to Clipboard');
+        final copyFinder = find.text('Copy');
         expect(copyFinder, findsOneWidget);
         await tester.ensureVisible(copyFinder);
         await tester.pump(const Duration(milliseconds: 300));
         await tester.tap(copyFinder);
         await tester.pump();
-        expect(find.text('Copied to Clipboard!'), findsOneWidget);
-
-        // Crucial Security Rules (Minimal text)
-        expect(find.text('Crucial Security Rules'), findsOneWidget);
-        expect(find.textContaining('No password resets:'), findsOneWidget);
-        expect(find.textContaining('Never share it:'), findsOneWidget);
-        expect(find.textContaining('Write it down:'), findsOneWidget);
+        expect(find.text('Copied'), findsOneWidget);
 
         // Confirmation & Button
-        expect(
-          find.text('I have safely written down or saved my 12-word phrase.'),
-          findsOneWidget,
+        expect(find.text('I saved my 12 words'), findsOneWidget);
+        expect(find.text('Continue'), findsOneWidget);
+        final scrollView = tester.widget<SingleChildScrollView>(
+          find.byType(SingleChildScrollView).first,
         );
-        expect(find.text('Continue to MNDO'), findsOneWidget);
+        expect(scrollView.controller!.position.maxScrollExtent, 0);
       },
     );
   });

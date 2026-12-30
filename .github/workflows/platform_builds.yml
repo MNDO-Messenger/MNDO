@@ -65,3 +65,15 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
+      - name: Include the Visual C++ runtime
+        shell: pwsh
+        run: |
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item "$env:SystemRoot\System32\$dll" build\windows\x64\runner\Release -ErrorAction Stop
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MNDO-windows-test
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error
+          retention-days: 7

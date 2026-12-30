@@ -611,7 +611,10 @@ class SignalStore implements SignalProtocolStore {
 
   Future<int> getNextLocalBundleEpoch() async {
     final current = await getCurrentLocalBundleEpoch();
-    return current + 1;
+    // Based on time so a reinstall, which loses the counter, still publishes a
+    // higher epoch than the one contacts already saved.
+    final nowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return current + 1 > nowSeconds ? current + 1 : nowSeconds;
   }
 
   Future<void> commitLocalBundleEpoch(int epoch) async {

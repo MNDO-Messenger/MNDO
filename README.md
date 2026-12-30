@@ -76,7 +76,7 @@ With MNDO, you have:
 ### 🗄️ At-Rest Encrypted Vault
 * **SQLite3MultipleCiphers Encrypted Database:** Drift ORM with full at-rest SQLite database encryption powered by the `sqlite3mc` build hook (256-bit AES).
 * **Secure Key Storage:** Database passphrase protected in system keystores via `flutter_secure_storage`.
-* **BIP-39 Mnemonic Identity Vault:** 12-word seed phrase generator and validator with secure clipboard clearing.
+* **BIP-39 Mnemonic Identity Vault:** 12-word seed phrase generator and validator with automatic clipboard clearing after 60 seconds.
 
 ---
 

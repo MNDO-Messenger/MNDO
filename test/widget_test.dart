@@ -9,6 +9,8 @@ import 'package:dart_nostr/dart_nostr.dart';
 import 'package:flutter/material.dart' hide Curve;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:aisat_connect/ui/widgets/media_bubbles.dart';
+import 'package:aisat_connect/models/media_payload.dart';
 import 'package:aisat_connect/models/discover_user.dart';
 import 'package:aisat_connect/models/chat_message.dart';
 import 'package:aisat_connect/models/mndo_message_envelope.dart';
@@ -2590,12 +2592,56 @@ void main() {
     });
 
     testWidgets(
+      'ChatScreen shows an image named Screenshot as an image, not as a notice',
+      (WidgetTester tester) async {
+        final mockChat = MockChatProvider();
+        mockChat.chatHistories['peer_nostr_image'] = [
+          ChatMessage(
+            text: MediaPayload(
+              mediaType: 'image',
+              url: 'https://example.com/a',
+              fileHash: 'a' * 64,
+              fileName: 'Screenshot_20261230.png',
+            ).serialize(),
+            isMe: true,
+            timestamp: DateTime.now(),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authNotifierProvider.overrideWith((ref) => MockAuthProvider()),
+              discoverNotifierProvider.overrideWith(
+                (ref) => MockDiscoverProvider(),
+              ),
+              chatNotifierProvider.overrideWith((ref) => mockChat),
+              signalMessagingServiceProvider.overrideWith((ref) => null),
+            ],
+            child: const MaterialApp(
+              home: ChatScreen(
+                recipientMasterPubKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                recipientNostrPubKey: 'peer_nostr_image',
+                recipientUsername: 'alice',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('took a screenshot'), findsNothing);
+        expect(find.byType(MediaBubble), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'ChatScreen renders prominent security notice banner when peer identity key changes and opens verification dialog',
       (WidgetTester tester) async {
         final mockAuth = MockAuthProvider();
         final mockDiscover = MockDiscoverProvider();
         final mockChat = MockChatProvider();
 
+        mockChat.blockedPeers.add('peer_nostr_security');
         mockChat.chatHistories['peer_nostr_security'] = [
           ChatMessage(
             text: "⚠️ Security Notice: Peer's Signal identity key changed. Messages are paused to protect your privacy. Tap to verify Safety Number.",
@@ -3933,6 +3979,15 @@ void main() {
       final peerKeyPairs = NostrKeyPairs(private: '66' * 32);
       final peerNostr = peerKeyPairs.public;
       const duplicateMsgId = 'msg_duplicate_456';
+      await mockRepo.saveMessage(
+        peerNostr,
+        ChatMessage(
+          messageId: duplicateMsgId,
+          text: 'hello',
+          isMe: false,
+          timestamp: DateTime.now(),
+        ),
+      );
 
       mockSignal.incomingMessageToReturn = (
         '__DUPLICATE_MESSAGE__',
@@ -4187,7 +4242,8 @@ void main() {
       expect(payload['masterKey'], 'test_master_replenish');
       expect(payload['registrationId'], 12345);
       final oneTimePreKeys = payload['oneTimePreKeys'] as List;
-      expect(oneTimePreKeys.length, 50);
+      // The key that shares its id with the signed prekey is left out.
+      expect(oneTimePreKeys.length, 49);
     });
 
     test('checkAndReplenishPreKeys skips replenishment when pool is healthy (>= 25) and forceRebroadcast is false', () async {
@@ -4236,7 +4292,8 @@ void main() {
       expect(mockNostr.broadcastCount, 1);
       final payload = mockNostr.lastBroadcastPayload!;
       final oneTimePreKeys = payload['oneTimePreKeys'] as List;
-      expect(oneTimePreKeys.length, 35);
+      // The key that shares its id with the signed prekey is left out.
+      expect(oneTimePreKeys.length, 34);
     });
 
     test('schedulePostConsumptionReplenishment debounces rapid consumption events into a single broadcast', () async {
@@ -4271,7 +4328,8 @@ void main() {
       expect(mockNostr.broadcastCount, 1);
       final payload = mockNostr.lastBroadcastPayload!;
       final oneTimePreKeys = payload['oneTimePreKeys'] as List;
-      expect(oneTimePreKeys.length, 40);
+      // The key that shares its id with the signed prekey is left out.
+      expect(oneTimePreKeys.length, 39);
     });
 
     test('startPeriodicReplenishment starts timer and stopPeriodicReplenishment cancels timer and debounce', () async {
@@ -8237,6 +8295,16 @@ class MockChatProvider extends ChangeNotifier implements ChatProvider {
 }
 
 class _MockChatRepo implements ChatRepository {
+  final Set<String> processedEventIds = {};
+
+  @override
+  Future<bool> isEventProcessed(String eventId) async =>
+      processedEventIds.contains(eventId);
+
+  @override
+  Future<void> markEventProcessed(String eventId) async =>
+      processedEventIds.add(eventId);
+
   @override
   int get sessionGeneration => AccountSession.currentGeneration;
 

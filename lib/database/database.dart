@@ -168,6 +168,19 @@ class AppDatabase extends _$AppDatabase {
       }
     },
     beforeOpen: (details) async {
+      await customStatement(
+        'CREATE TABLE IF NOT EXISTS processed_events ('
+        'event_id TEXT NOT NULL PRIMARY KEY, processed_at INTEGER NOT NULL);',
+      );
+      // Must outlive the longest relay look-back (30 days).
+      await customStatement(
+        'DELETE FROM processed_events WHERE processed_at < ?;',
+        [
+          DateTime.now()
+              .subtract(const Duration(days: 60))
+              .millisecondsSinceEpoch,
+        ],
+      );
       // Heal any legacy or migrated records with expires_at == 0
       try {
         await customStatement(
@@ -695,6 +708,23 @@ class AppDatabase extends _$AppDatabase {
 
   /// Normal-path wipe of all user data during an active session.
   /// Requires that this database's session generation matches the active session.
+  Future<bool> isEventProcessed(String eventId) async {
+    _ensureActive();
+    final rows = await customSelect(
+      'SELECT 1 FROM processed_events WHERE event_id = ?;',
+      variables: [Variable.withString(eventId)],
+    ).get();
+    return rows.isNotEmpty;
+  }
+
+  Future<void> markEventProcessed(String eventId) async {
+    _ensureActive();
+    await customStatement(
+      'INSERT OR IGNORE INTO processed_events (event_id, processed_at) VALUES (?, ?);',
+      [eventId, DateTime.now().millisecondsSinceEpoch],
+    );
+  }
+
   Future<void> clearAllUserData() async {
     _ensureActive();
     await clearAllUserDataForTeardown(expectedGeneration: sessionGeneration);
@@ -728,6 +758,15 @@ class AppDatabase extends _$AppDatabase {
       try {
         await customStatement('DELETE FROM signal_peer_identity_bindings;');
       } catch (_) {}
+      for (final table in const [
+        'processed_events',
+        'signal_peer_prekey_state',
+        'local_prekey_bundle_metadata',
+      ]) {
+        try {
+          await customStatement('DELETE FROM $table;');
+        } catch (_) {}
+      }
     });
   }
 }

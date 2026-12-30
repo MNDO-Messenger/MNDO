@@ -303,14 +303,14 @@ class ChatProvider extends ChangeNotifier {
     _blockedIdentityPeers.add(peerNostrPubKey);
     final history = chatHistories[peerNostrPubKey];
     final lastNotice = history
-        ?.where((m) => m.text.contains("Peer's Signal identity key changed"))
+        ?.where((m) => m.isIdentityChangedNotice)
         .lastOrNull;
     if (lastNotice == null ||
         DateTime.now().difference(lastNotice.timestamp).inSeconds >= 10) {
       await addMessage(
         peerNostrPubKey,
         ChatMessage(
-          text: "⚠️ Security Notice: Peer's Signal identity key changed. Messages are paused to protect your privacy. Tap to verify Safety Number.",
+          text: ChatMessage.identityChangedNotice,
           isMe: false,
           timestamp: DateTime.now(),
           status: MessageStatus.sent,
@@ -727,15 +727,18 @@ class ChatProvider extends ChangeNotifier {
   Future<void> recordScreenshotTaken(
     String peerNostrPubKey, {
     required bool isMe,
+    DateTime? takenAt,
   }) async {
     final sessionGen = AccountSession.currentGeneration;
     if (!AccountSession.isGenerationValid(sessionGen)) return;
 
-    final text = isMe ? '📷 You took a screenshot' : '📷 Screenshot was taken';
+    final now = DateTime.now();
     final noticeMsg = ChatMessage(
-      text: text,
+      text: isMe
+          ? ChatMessage.localScreenshotNotice
+          : ChatMessage.peerScreenshotNotice,
       isMe: isMe,
-      timestamp: DateTime.now(),
+      timestamp: takenAt != null && takenAt.isBefore(now) ? takenAt : now,
       status: MessageStatus.sent,
     );
 
@@ -893,15 +896,42 @@ class ChatProvider extends ChangeNotifier {
   Future<void> handleIncomingEventForTest(NostrEvent event) =>
       _handleIncomingNostrEvent(event);
 
+  final Set<String> _inFlightEventIds = {};
+
+  /// Handles each relay event once, even across restarts, because relays send
+  /// recent history again on every new subscription.
   Future<void> _handleIncomingNostrEvent(NostrEvent event) async {
+    final eventId = event.id;
+    if (event.kind != 4444 || eventId == null || eventId.isEmpty) {
+      await _processIncomingNostrEvent(event);
+      return;
+    }
+    if (!_inFlightEventIds.add(eventId)) return;
+    final sessionGen = AccountSession.currentGeneration;
+    try {
+      if (await chatRepo.isEventProcessed(eventId)) return;
+      final isFinished = await _processIncomingNostrEvent(event);
+      if (isFinished && AccountSession.isGenerationValid(sessionGen)) {
+        await chatRepo.markEventProcessed(eventId);
+      }
+    } catch (e) {
+      AppLogger.warning('[RECV] Failed to handle incoming event: $e');
+    } finally {
+      _inFlightEventIds.remove(eventId);
+    }
+  }
+
+  /// Returns true when the event needs no further handling, or false when it
+  /// should be tried again if it is delivered again.
+  Future<bool> _processIncomingNostrEvent(NostrEvent event) async {
     final sessionGen = AccountSession.currentGeneration;
     if (!AccountSession.isGenerationValid(sessionGen)) {
       AppLogger.debug(
         '[CHAT] Dropping incoming Nostr event: stale session gen $sessionGen != current ${AccountSession.currentGeneration}',
       );
-      return;
+      return false;
     }
-    if (signalService == null) return;
+    if (signalService == null) return false;
 
     final senderNostrPubKey = event.pubkey;
     AppLogger.debug(
@@ -915,7 +945,7 @@ class ChatProvider extends ChangeNotifier {
         map = jsonDecode(event.content!);
       } catch (e) {
         AppLogger.warning("JSON parsing failed: $e");
-        return;
+        return true;
       }
 
       // Check for unencrypted control messages (e.g. session renegotiation / reset requests)
@@ -936,7 +966,7 @@ class ChatProvider extends ChangeNotifier {
             AppLogger.debug(
               '[RECV] Dropping unauthenticated RESET_SESSION from unknown peer ${AppLogger.redactNostrKey(senderNostrPubKey)} (no chat history)',
             );
-            return;
+            return true;
           }
 
           // Gate 2: Freshness / Anti-Replay Check (within 120 seconds)
@@ -948,7 +978,7 @@ class ChatProvider extends ChangeNotifier {
               AppLogger.debug(
                 '[RECV] Dropping stale RESET_SESSION from ${AppLogger.redactNostrKey(senderNostrPubKey)} (age: ${ageSeconds.toStringAsFixed(1)}s > 120s)',
               );
-              return;
+              return true;
             }
           }
 
@@ -969,7 +999,7 @@ class ChatProvider extends ChangeNotifier {
             AppLogger.warning(
               '[RECV] SECURITY ALERT: Dropping unauthenticated RESET_SESSION from ${AppLogger.redactNostrKey(senderNostrPubKey)}: ${verifyResult.reason} (${verifyResult.errorMessage})',
             );
-            return;
+            return true;
           }
 
           // Strict sanity check against local pinned contact
@@ -982,7 +1012,7 @@ class ChatProvider extends ChangeNotifier {
             AppLogger.warning(
               '[RECV] SECURITY ALERT: RESET_SESSION senderMasterPubKey mismatch (${AppLogger.redactMasterKey(senderMasterPubKey)} != ${AppLogger.redactMasterKey(knownContact.masterPubKeyHex)}) from ${AppLogger.redactNostrKey(senderNostrPubKey)}! Dropping.',
             );
-            return;
+            return true;
           }
 
           // Gate 4: Cooldown (ignore repeated RESET_SESSION from same peer within 60 seconds)
@@ -992,7 +1022,7 @@ class ChatProvider extends ChangeNotifier {
             AppLogger.debug(
               '[RECV] RESET_SESSION from ${AppLogger.redactNostrKey(senderNostrPubKey)} ignored (cooldown: ${now.difference(lastReset).inSeconds}s ago)',
             );
-            return;
+            return true;
           }
           _lastResetTimestamps[senderNostrPubKey] = now;
 
@@ -1004,7 +1034,7 @@ class ChatProvider extends ChangeNotifier {
             masterPubKeyHex: senderMasterPubKey,
             force: true,
           );
-          if (!AccountSession.isGenerationValid(sessionGen)) return;
+          if (!AccountSession.isGenerationValid(sessionGen)) return false;
 
           // Only retry messages stuck in sending/failed — never re-send already-sent messages
           // (re-sending 'sent' messages causes tick→clock→tick flicker)
@@ -1019,7 +1049,7 @@ class ChatProvider extends ChangeNotifier {
                 )
                 .lastOrNull;
             if (pendingMsg != null) {
-              if (!AccountSession.isGenerationValid(sessionGen)) return;
+              if (!AccountSession.isGenerationValid(sessionGen)) return false;
               AppLogger.debug(
                 "Re-sending pending message ${pendingMsg.messageId} after session reset...",
               );
@@ -1030,30 +1060,48 @@ class ChatProvider extends ChangeNotifier {
               );
             }
           }
-          return;
+          return true;
         } else if (control == 'SCREENSHOT_TAKEN') {
           // Gate 1: Known Contact / Conversation Check (Anti-DoS / Anti-Spam)
           final isKnownPeer =
               chatHistories.containsKey(senderNostrPubKey) ||
-              activeChats.any(
-                (c) =>
-                    c.nostrPubKeyHex == senderNostrPubKey ||
-                    (map['senderMasterPubKey'] != null &&
-                        c.masterPubKeyHex == map['senderMasterPubKey']),
-              );
-          if (!isKnownPeer) {
+              activeChats.any((c) => c.nostrPubKeyHex == senderNostrPubKey);
+          if (!isKnownPeer || isUserBlocked(senderNostrPubKey)) {
             AppLogger.debug(
-              '[RECV] Dropping SCREENSHOT_TAKEN from unknown peer ${AppLogger.redactNostrKey(senderNostrPubKey)}',
+              '[RECV] Dropping SCREENSHOT_TAKEN from unknown or blocked peer ${AppLogger.redactNostrKey(senderNostrPubKey)}',
             );
-            return;
+            return true;
           }
 
           AppLogger.info(
-            '[RECV] Validated SCREENSHOT_TAKEN notification from ${AppLogger.redactNostrKey(senderNostrPubKey)}',
+            '[RECV] SCREENSHOT_TAKEN notification from ${AppLogger.redactNostrKey(senderNostrPubKey)}',
           );
-          await recordScreenshotTaken(senderNostrPubKey, isMe: false);
-          return;
+          final sentAt = map['sentAt'];
+          await recordScreenshotTaken(
+            senderNostrPubKey,
+            isMe: false,
+            takenAt: sentAt is int
+                ? DateTime.fromMillisecondsSinceEpoch(sentAt)
+                : event.createdAt,
+          );
+          return true;
         }
+      }
+
+      // Decrypting uses up the message key, so make sure the sender can be
+      // verified first. Otherwise a first message would be lost for good.
+      final knownIdentity =
+          await signalService!.getVerifiedPeerIdentity(senderNostrPubKey) ??
+          await signalService!.resolvePeerIdentity(senderNostrPubKey);
+      if (!AccountSession.isGenerationValid(sessionGen)) return false;
+      if (knownIdentity == null) {
+        _logIdentityBindingViolation(
+          event: 'UNVERIFIED_PEER_REJECTED',
+          senderNostrPubKey: senderNostrPubKey,
+          reason: 'No cryptographically verified Master binding found for peer',
+          messageId: map['id']?.toString(),
+        );
+        return false;
       }
 
       AppLogger.debug("Attempting to decrypt message...");
@@ -1067,11 +1115,11 @@ class ChatProvider extends ChangeNotifier {
         AppLogger.debug(
           '[CHAT] Dropping decrypted incoming message: session generation $sessionGen is stale',
         );
-        return;
+        return false;
       }
 
       if (result == null) {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         // Cooldown: only send RESET_SESSION if we haven't sent one to this peer recently
         final now = DateTime.now();
         final lastReset = _lastResetTimestamps[senderNostrPubKey];
@@ -1091,7 +1139,7 @@ class ChatProvider extends ChangeNotifier {
             '[RECV] Signal decrypt failure id=${map['id']} from=${AppLogger.redactNostrKey(senderNostrPubKey)}. RESET_SESSION suppressed (cooldown)',
           );
         }
-        return;
+        return true;
       }
 
       AppLogger.debug('[RECV] Signal decrypt success');
@@ -1102,11 +1150,20 @@ class ChatProvider extends ChangeNotifier {
       final isIdentityKeyChanged = result.$5;
 
       if (plaintext == "__DUPLICATE_MESSAGE__") {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         AppLogger.debug(
-          '[RECV] Dropping duplicate/replayed message id=$incomingMsgId; re-acknowledging delivery receipt',
+          '[RECV] Dropping duplicate/replayed message id=$incomingMsgId',
         );
-        if (incomingMsgId != null && incomingMsgId.isNotEmpty) {
+        // Only acknowledge messages that were really saved. This also avoids
+        // sending receipts for receipts.
+        final saved = incomingMsgId != null && incomingMsgId.isNotEmpty
+            ? await chatRepo.getMessageByMessageId(incomingMsgId)
+            : null;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
+        if (incomingMsgId != null &&
+            saved != null &&
+            !saved.isMe &&
+            saved.nostrPubKeyHex == senderNostrPubKey) {
           unawaited(
             sendReceipt(
               recipientNostrPubKey: senderNostrPubKey,
@@ -1115,20 +1172,20 @@ class ChatProvider extends ChangeNotifier {
             ),
           );
         }
-        return;
+        return true;
       }
 
       if (plaintext == "__UNTRUSTED_IDENTITY__") {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         AppLogger.warning(
           '[RECV] Incoming message from ${AppLogger.redactNostrKey(senderNostrPubKey)} BLOCKED due to untrusted identity key change.',
         );
         await handlePeerIdentityKeyChanged(senderNostrPubKey);
-        return;
+        return false;
       }
 
       if (plaintext == "__NEED_SESSION_RESET__") {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         AppLogger.debug(
           "Decryption failed for ${AppLogger.redactNostrKey(senderNostrPubKey)} (missing/invalid session). Sending RESET_SESSION request...",
         );
@@ -1138,22 +1195,22 @@ class ChatProvider extends ChangeNotifier {
             control: 'RESET_SESSION',
           ),
         );
-        return;
+        return true;
       }
 
       // Target #1: Visual Security Alert on peer identity key change
       if (isIdentityKeyChanged) {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         await handlePeerIdentityKeyChanged(senderNostrPubKey);
       }
 
       if (plaintext == "__SESSION_RESET__") {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         AppLogger.debug(
           "Received session reset from ${AppLogger.redactNostrKey(senderNostrPubKey)}. Deleting local session.",
         );
         await signalService!.deleteSession(senderNostrPubKey);
-        return;
+        return true;
       }
 
       // Mandatory Cryptographic Identity-Binding Gate (Fail-Closed, Gates G2, G3, G4)
@@ -1166,7 +1223,7 @@ class ChatProvider extends ChangeNotifier {
           reason: 'No cryptographically verified Master binding found for peer',
           messageId: incomingMsgId,
         );
-        return; // Fail-closed: drop message, do not auto-create contact or process receipts
+        return false; // Fail-closed: drop message, do not auto-create contact or process receipts
       }
 
       // Strict Consistency Invariant: Envelope senderMasterPubKey must be non-empty and match verified Master
@@ -1184,7 +1241,7 @@ class ChatProvider extends ChangeNotifier {
               : 'Envelope senderMasterPubKey does not match verified Master binding',
           messageId: incomingMsgId,
         );
-        return; // Fail-closed: drop message, do not persist, reassign, or notify
+        return true; // Fail-closed: drop message, do not persist, reassign, or notify
       }
 
       // Stealth Blocking Gate: Drop messages and receipts silently without dispatching receipts, DB writes, or notifications
@@ -1193,13 +1250,13 @@ class ChatProvider extends ChangeNotifier {
         AppLogger.debug(
           '[STEALTH_BLOCK] Silently dropped incoming event from blocked peer: ${AppLogger.redactNostrKey(senderNostrPubKey)}',
         );
-        return;
+        return true;
       }
 
       // Target #9: Process receipt envelopes without creating chat bubbles
       final receiptEnvelope = MndoMessageEnvelope.tryParse(plaintext);
       if (receiptEnvelope != null && receiptEnvelope.type == 'receipt') {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         if (receiptEnvelope.senderMasterPubKey !=
             verifiedIdentity.masterPubKeyHex) {
           _logIdentityBindingViolation(
@@ -1210,7 +1267,7 @@ class ChatProvider extends ChangeNotifier {
             reason: 'Receipt envelope senderMasterPubKey does not match verified Master binding',
             messageId: incomingMsgId,
           );
-          return;
+          return true;
         }
         final targetId = receiptEnvelope.body['targetId'] as String?;
         final statusStr = receiptEnvelope.body['status'] as String?;
@@ -1242,7 +1299,7 @@ class ChatProvider extends ChangeNotifier {
               }
             }
 
-            if (!AccountSession.isGenerationValid(sessionGen)) return;
+            if (!AccountSession.isGenerationValid(sessionGen)) return false;
             if (cutoff != null) {
               final peerKey = _findPeerKeyForReceipt(
                 senderNostrPubKey,
@@ -1256,7 +1313,7 @@ class ChatProvider extends ChangeNotifier {
                 if (_keyAliases[peerKey] != null) _keyAliases[peerKey]!,
               };
               for (final key in keysToUpdate) {
-                if (!AccountSession.isGenerationValid(sessionGen)) return;
+                if (!AccountSession.isGenerationValid(sessionGen)) return false;
                 final hist = chatHistories[key];
                 if (hist != null) {
                   for (final m in hist) {
@@ -1270,7 +1327,7 @@ class ChatProvider extends ChangeNotifier {
                 }
                 await chatRepo.markMessagesReadUpTo(key, cutoff);
               }
-              if (!AccountSession.isGenerationValid(sessionGen)) return;
+              if (!AccountSession.isGenerationValid(sessionGen)) return false;
               if (targetMsg != null) {
                 targetMsg.status = MessageStatus.read;
               }
@@ -1278,14 +1335,14 @@ class ChatProvider extends ChangeNotifier {
               await chatRepo.deleteFromOutbox(targetId);
               notifyListeners();
             } else if (targetMsg != null) {
-              if (!AccountSession.isGenerationValid(sessionGen)) return;
+              if (!AccountSession.isGenerationValid(sessionGen)) return false;
               targetMsg.status = MessageStatus.read;
               await chatRepo.updateMessageStatus(targetId, MessageStatus.read);
               await chatRepo.deleteFromOutbox(targetId);
               notifyListeners();
             }
           } else if (statusStr == 'delivered') {
-            if (!AccountSession.isGenerationValid(sessionGen)) return;
+            if (!AccountSession.isGenerationValid(sessionGen)) return false;
             if (targetMsg != null && targetMsg.status != MessageStatus.read) {
               targetMsg.status = MessageStatus.delivered;
               await chatRepo.updateMessageStatus(
@@ -1304,10 +1361,10 @@ class ChatProvider extends ChangeNotifier {
             }
           }
         }
-        return;
+        return true;
       }
 
-      if (!AccountSession.isGenerationValid(sessionGen)) return;
+      if (!AccountSession.isGenerationValid(sessionGen)) return false;
 
       // Peer is actively sending messages: opportunistic retry for any pending unacknowledged outbox items
       unawaited(retryUnacknowledgedForPeer(senderNostrPubKey));
@@ -1348,7 +1405,7 @@ class ChatProvider extends ChangeNotifier {
         (u) => u.nostrPubKeyHex == senderNostrPubKey,
       );
 
-      if (!AccountSession.isGenerationValid(sessionGen)) return;
+      if (!AccountSession.isGenerationValid(sessionGen)) return false;
 
       if (existingIndex == -1) {
         final displayUsername =
@@ -1379,7 +1436,7 @@ class ChatProvider extends ChangeNotifier {
         }
       }
 
-      if (!AccountSession.isGenerationValid(sessionGen)) return;
+      if (!AccountSession.isGenerationValid(sessionGen)) return false;
       AppLogger.debug(
         '[MSG] RECEIVED id=$incomingMsgId from=${AppLogger.redactNostrKey(senderNostrPubKey)}',
       );
@@ -1421,13 +1478,13 @@ class ChatProvider extends ChangeNotifier {
               ),
             );
           }
-          return;
+          return true;
         } else {
           // Conflicting reuse: reject without modifying or mutating existing row
           AppLogger.warning(
             '[RECV] REJECTING conflicting messageId collision id=$effectiveMsgId from=${AppLogger.redactNostrKey(senderNostrPubKey)}',
           );
-          return;
+          return true;
         }
       }
 
@@ -1447,13 +1504,13 @@ class ChatProvider extends ChangeNotifier {
         AppLogger.debug(
           '[RECV] Message persistence was rejected (result=$saveResult), skipping receipt dispatch',
         );
-        return;
+        return false;
       }
       AppLogger.debug('[RECV] Message stored');
 
       // Target #9: Dispatch automatic delivery/read receipt
       if (incomingMsgId != null) {
-        if (!AccountSession.isGenerationValid(sessionGen)) return;
+        if (!AccountSession.isGenerationValid(sessionGen)) return false;
         final receiptStatus = isChatActive ? 'read' : 'delivered';
         AppLogger.debug(
           '[RECV] $receiptStatus receipt sent for $incomingMsgId',
@@ -1479,6 +1536,7 @@ class ChatProvider extends ChangeNotifier {
         );
       }
     }
+    return true;
   }
 
   bool get isDrainingOutbox => outboxDispatcher.isDrainingOutbox;

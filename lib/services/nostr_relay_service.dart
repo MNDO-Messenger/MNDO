@@ -9,6 +9,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 
 import 'account_session.dart';
 import 'app_logger.dart';
+import 'nostr_event_verifier.dart';
 
 enum NostrConnectionState {
   disconnected,
@@ -431,6 +432,13 @@ class NostrRelayService {
     return subResult.fold(
       (subscription) {
         _activeMessageSubscriptionId = subscription.subscriptionId;
+        final verifiedMessages = NostrEventVerificationQueue((event) {
+          if (_activeSessionGeneration != gen ||
+              !AccountSession.isGenerationValid(gen)) {
+            return;
+          }
+          _messageHandler?.call(event);
+        });
         _activeMessageStreamSub = subscription.stream.listen(
           (event) {
             if (_activeSessionGeneration != gen ||
@@ -441,9 +449,7 @@ class NostrRelayService {
               return;
             }
             _lastRelayActivity = DateTime.now();
-            if (_messageHandler != null) {
-              _messageHandler!(event);
-            }
+            verifiedMessages.add(event);
           },
           onError: (err) {
             if (_activeSessionGeneration != gen ||
@@ -508,6 +514,13 @@ class NostrRelayService {
     return subResult.fold(
       (subscription) {
         _activePresenceSubscriptionId = subscription.subscriptionId;
+        final verifiedPresence = NostrEventVerificationQueue((event) {
+          if (_activeSessionGeneration != gen ||
+              !AccountSession.isGenerationValid(gen)) {
+            return;
+          }
+          _presenceHandler?.call(event);
+        });
         _activePresenceStreamSub = subscription.stream.listen(
           (event) {
             if (_activeSessionGeneration != gen ||
@@ -518,9 +531,7 @@ class NostrRelayService {
               return;
             }
             _lastRelayActivity = DateTime.now();
-            if (_presenceHandler != null) {
-              _presenceHandler!(event);
-            }
+            verifiedPresence.add(event);
           },
           onError: (err) {
             if (_activeSessionGeneration != gen ||
@@ -814,10 +825,13 @@ class NostrRelayService {
 
     final subResult = Nostr.instance.subscribeRequest(request);
 
-    return subResult.fold((subscription) => subscription.stream, (failure) {
-      AppLogger.warning('[NOSTR] Subscription failed: ${failure.message}');
-      return const Stream.empty();
-    });
+    return subResult.fold(
+      (subscription) => subscription.stream.where(isAuthenticNostrEvent),
+      (failure) {
+        AppLogger.warning('[NOSTR] Subscription failed: ${failure.message}');
+        return const Stream.empty();
+      },
+    );
   }
 
   /// Broadcast an online/offline presence ping (Kind 21111)
@@ -920,12 +934,15 @@ class NostrRelayService {
 
     final subResult = Nostr.instance.subscribeRequest(request);
 
-    return subResult.fold((subscription) => subscription.stream, (failure) {
-      AppLogger.warning(
-        '[NOSTR] Profile subscription failed: ${failure.message}',
-      );
-      return const Stream.empty();
-    });
+    return subResult.fold(
+      (subscription) => subscription.stream.where(isAuthenticNostrEvent),
+      (failure) {
+        AppLogger.warning(
+          '[NOSTR] Profile subscription failed: ${failure.message}',
+        );
+        return const Stream.empty();
+      },
+    );
   }
 
   /// Broadcasts our Signal Protocol Prekey Bundle (Kind 10446)
@@ -1056,6 +1073,12 @@ class NostrRelayService {
             if (event.pubkey != nostrPubKeyHex) {
               AppLogger.debug(
                 'fetchUserPrekeyCandidates -> Dropping event: author ${AppLogger.redactNostrKey(event.pubkey)} does not match expected ${AppLogger.redactNostrKey(nostrPubKeyHex)}',
+              );
+              return;
+            }
+            if (!isAuthenticNostrEvent(event)) {
+              AppLogger.warning(
+                'fetchUserPrekeyCandidates -> Dropping event with an invalid id or signature',
               );
               return;
             }
@@ -1200,6 +1223,11 @@ class NostrRelayService {
 
         streamSub = subscription.stream.listen((event) {
           try {
+            if (event.pubkey != nostrPubKeyHex ||
+                !isAuthenticNostrEvent(event)) {
+              AppLogger.warning('Dropping unauthentic profile event');
+              return;
+            }
             final map = jsonDecode(event.content!);
             finish(map);
           } catch (e) {

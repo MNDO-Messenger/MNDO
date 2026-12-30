@@ -1316,6 +1316,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
           ],
         ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: _showSafetyNumberDialog,
+            icon: const Icon(Icons.verified_user_outlined, size: 18),
+            label: const Text('Verify safety number'),
+          ),
+        ),
         const SizedBox(height: 16),
       ],
     );
@@ -2071,12 +2080,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ? knownUser.nostrPubKeyHex
         : widget.recipientNostrPubKey;
 
-    final rawSafetyNumber =
-        signalService?.computeSafetyNumber(targetNostrPubKey) ??
-        signalService?.computeSafetyNumber(widget.recipientNostrPubKey);
-    final formattedSafetyNumber = rawSafetyNumber != null
-        ? SignalMessagingService.formatSafetyNumber(rawSafetyNumber)
-        : 'Safety Number unavailable offline';
+    final safetyNumber = Future(() async {
+      final raw =
+          await signalService?.computeSafetyNumber(
+            targetNostrPubKey,
+            peerMasterPubKeyHex: widget.recipientMasterPubKey,
+          ) ??
+          await signalService?.computeSafetyNumber(
+            widget.recipientNostrPubKey,
+            peerMasterPubKeyHex: widget.recipientMasterPubKey,
+          );
+      return raw != null
+          ? SignalMessagingService.formatSafetyNumber(raw)
+          : 'Available after you connect with this contact';
+    });
+    final isKeyChangePending =
+        _chatProvider.isPeerIdentityBlocked(targetNostrPubKey) ||
+        _chatProvider.isPeerIdentityBlocked(widget.recipientNostrPubKey);
+    final contactName = widget.recipientDisplayName ?? widget.recipientUsername;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -2101,7 +2122,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'The encryption key for ${widget.recipientDisplayName ?? widget.recipientUsername} does not match your saved records.',
+                isKeyChangePending
+                    ? 'The encryption key for $contactName does not match your saved records.'
+                    : 'Your chat with $contactName is end-to-end encrypted.',
                 style: const TextStyle(fontSize: 13.5),
               ),
               const SizedBox(height: 10),
@@ -2123,20 +2146,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     color: isDark ? Colors.white12 : Colors.black12,
                   ),
                 ),
-                child: SelectableText(
-                  formattedSafetyNumber,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.1,
+                child: FutureBuilder<String>(
+                  future: safetyNumber,
+                  builder: (_, snapshot) => SelectableText(
+                    snapshot.data ?? 'Calculating…',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 1.1,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 12),
               Text(
-                'If this contact recently reinstalled the app or switched devices, you can verify and trust this key. If not, someone may be intercepting your communications.',
+                isKeyChangePending
+                    ? 'If this contact recently reinstalled the app or switched devices, you can verify and trust this key. If not, someone may be intercepting your communications.'
+                    : 'Compare in person or on a call. If the numbers match on both devices, nobody is intercepting your messages.',
                 style: TextStyle(
                   fontSize: 11.5,
                   color: isDark ? Colors.white54 : Colors.black54,
@@ -2148,32 +2176,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Keep Blocked'),
+            child: Text(isKeyChangePending ? 'Keep Blocked' : 'Close'),
           ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2E7D32),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
+          if (isKeyChangePending)
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2E7D32),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
               ),
-            ),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await ref
-                  .read(chatNotifierProvider)
-                  .approvePeerIdentity(targetNostrPubKey);
-              if (targetNostrPubKey != widget.recipientNostrPubKey) {
+              onPressed: () async {
+                Navigator.of(ctx).pop();
                 await ref
                     .read(chatNotifierProvider)
-                    .approvePeerIdentity(widget.recipientNostrPubKey);
-              }
-              if (mounted) {
-                await _checkAndEstablishSession();
-              }
-            },
-            child: const Text('Trust & Unlock'),
-          ),
+                    .approvePeerIdentity(targetNostrPubKey);
+                if (targetNostrPubKey != widget.recipientNostrPubKey) {
+                  await ref
+                      .read(chatNotifierProvider)
+                      .approvePeerIdentity(widget.recipientNostrPubKey);
+                }
+                if (mounted) {
+                  await _checkAndEstablishSession();
+                }
+              },
+              child: const Text('Trust & Unlock'),
+            ),
         ],
       ),
     );
@@ -2318,13 +2347,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     bool isDark,
     bool isConsecutive,
   ) {
-    if (msg.text.contains(
-      "Security Notice: Peer's Signal identity key changed",
-    )) {
+    if (msg.isIdentityChangedNotice) {
       return _buildSecurityNoticeBubble(msg, isDark);
     }
 
-    if (msg.text.contains("Screenshot") || msg.text.contains("screenshot")) {
+    if (msg.isScreenshotNotice) {
       return _buildScreenshotNoticeBubble(msg, isDark);
     }
 

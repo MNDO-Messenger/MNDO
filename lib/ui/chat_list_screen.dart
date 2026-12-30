@@ -323,9 +323,7 @@ class ChatListScreen extends ConsumerWidget {
                       ),
                     ],
                   );
-                } else if (lastMsg.text.contains(
-                  "Security Notice: Peer's Signal identity key changed",
-                )) {
+                } else if (lastMsg.isIdentityChangedNotice) {
                   subtitleWidget = Row(
                     children: [
                       statusPrefix,

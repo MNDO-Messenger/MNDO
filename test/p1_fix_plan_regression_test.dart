@@ -1137,16 +1137,16 @@ void main() {
     test(
       'Bundle with duplicate prekey IDs is rejected with duplicatePreKeyId',
       () async {
-        // OTK id collides with SPK id (both 1)
         final bundle = await createBundle(
           spkId: 1,
           otks: [
-            {
-              'id': 1,
-              'pubKey': base64Encode(
-                Curve.generateKeyPair().publicKey.serialize(),
-              ),
-            },
+            for (var i = 0; i < 2; i++)
+              {
+                'id': 7,
+                'pubKey': base64Encode(
+                  Curve.generateKeyPair().publicKey.serialize(),
+                ),
+              },
           ],
         );
 
@@ -1161,6 +1161,29 @@ void main() {
         expect(res.reason, BindingRejectionReason.duplicatePreKeyId);
       },
     );
+
+    test('A one-time prekey may share its id with the signed prekey', () async {
+      final bundle = await createBundle(
+        spkId: 1,
+        otks: [
+          {
+            'id': 1,
+            'pubKey': base64Encode(
+              Curve.generateKeyPair().publicKey.serialize(),
+            ),
+          },
+        ],
+      );
+
+      final res = await verifier.verifyPreKeyBundle(
+        expectedMasterPubKeyHex: masterPubKeyHex,
+        recipientNostrPubKey: peerNostrPubKey,
+        bundleMap: bundle,
+        eventAuthor: peerNostrPubKey,
+      );
+
+      expect(res.isValid, isTrue);
+    });
 
     test('Bundle with invalid registrationId is rejected', () async {
       final bundleInvalidReg = await createBundle(regId: 0); // Invalid <= 0

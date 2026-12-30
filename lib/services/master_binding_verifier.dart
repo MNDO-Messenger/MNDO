@@ -360,7 +360,9 @@ class MasterBindingVerifier {
     }
 
     // One-Time PreKeys structure and duplicate ID validation
-    final seenPreKeyIds = <int>{spkId};
+    // Signed and one-time prekeys have separate id ranges in Signal, so only
+    // one-time ids are compared with each other.
+    final seenPreKeyIds = <int>{};
     final rawOtks = bundleMap['oneTimePreKeys'];
     if (rawOtks != null) {
       if (rawOtks is! List) {

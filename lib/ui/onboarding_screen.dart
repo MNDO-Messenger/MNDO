@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/providers.dart';
 import '../providers/auth_provider.dart';
 import '../services/account_session.dart';
+import '../services/screen_security_service.dart';
+import '../services/sensitive_clipboard.dart';
 import 'chat_list_screen.dart';
 
 class OnboardingScreen extends ConsumerStatefulWidget {
@@ -32,6 +33,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   @override
   void dispose() {
+    ScreenSecurityService().setScreenSecurity(false);
     _copyTimer?.cancel();
     _mnemonicController.dispose();
     _scrollController.dispose();
@@ -41,6 +43,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   void initState() {
     super.initState();
+    // The recovery phrase is shown or typed on this screen.
+    ScreenSecurityService().setScreenSecurity(true);
     _checkExisting();
   }
 
@@ -238,7 +242,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _copyPhrase(String mnemonic) {
-    Clipboard.setData(ClipboardData(text: mnemonic));
+    unawaited(SensitiveClipboard.copy(mnemonic));
     setState(() => _hasCopied = true);
     _copyTimer?.cancel();
     _copyTimer = Timer(const Duration(seconds: 2), () {
@@ -252,7 +256,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             Icon(Icons.check_circle_rounded, color: Colors.white, size: 18),
             SizedBox(width: 10),
             Expanded(
-              child: Text('12-word recovery phrase copied to clipboard'),
+              child: Text(
+                'Recovery phrase copied. It will be cleared in 60 seconds.',
+              ),
             ),
           ],
         ),

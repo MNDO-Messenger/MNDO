@@ -488,7 +488,10 @@ class SignalMessagingService {
         'signature': base64Encode(signedPreKey.signature),
       };
 
+      // Older app versions reject a bundle in which a one-time prekey has the
+      // same id as the signed prekey, so leave that one out.
       final oneTimePreKeysMap = allAvailablePreKeys
+          .where((pk) => pk.id != signedPreKey.id)
           .map(
             (pk) => {
               'id': pk.id,
@@ -611,6 +614,140 @@ class SignalMessagingService {
     });
   }
 
+  /// Downloads the peer's key bundles and returns the newest one whose master
+  /// signature, freshness and epoch are all valid.
+  Future<(Map<String, dynamic> bundle, String masterPubKeyHex)?>
+  _fetchVerifiedBundle(
+    String recipientNostrPubKey, {
+    String? masterPubKeyHex,
+  }) async {
+    final candidateBundles = await nostrService.fetchUserPrekeyCandidates(
+      recipientNostrPubKey,
+      masterPubKeyHex: masterPubKeyHex,
+    );
+    _ensureActive();
+    if (candidateBundles.isEmpty) {
+      AppLogger.info("No PreKey bundle found for user on network!");
+      return null;
+    }
+
+    // Load persistent anti-rollback state for this peer (CRYPTO-PK-01)
+    final storedPeerState = await signalStore.getPeerPreKeyState(
+      recipientNostrPubKey,
+    );
+    _ensureActive();
+
+    // Find the newest valid candidate (sorted by highest bundleEpoch descending)
+    Map<String, dynamic>? selectedBundle;
+    String? verifiedMasterKey;
+
+    for (final candidate in candidateBundles) {
+      _ensureActive();
+
+      // 1. Verify pinned masterKey matches if expected
+      if (masterPubKeyHex != null && masterPubKeyHex.isNotEmpty) {
+        final bundleMasterKey = candidate['masterKey'] as String?;
+        if (bundleMasterKey != masterPubKeyHex) {
+          AppLogger.warning(
+            "SECURITY ALERT: PreKey bundle candidate masterKey (${AppLogger.redactMasterKey(bundleMasterKey)}) does not match expected master key (${AppLogger.redactMasterKey(masterPubKeyHex)})! Skipping candidate.",
+          );
+          continue;
+        }
+      }
+
+      final expectedMaster =
+          masterPubKeyHex ?? (candidate['masterKey'] as String?);
+      if (expectedMaster == null || expectedMaster.isEmpty) {
+        AppLogger.warning(
+          "SECURITY ALERT: PreKey bundle candidate for ${AppLogger.redactNostrKey(recipientNostrPubKey)} lacks master key association! Skipping candidate.",
+        );
+        continue;
+      }
+
+      // 2. Authoritative verification of candidate against anti-rollback state, freshness, and signature
+      final bindingResult = await masterBindingVerifier.verifyPreKeyBundle(
+        expectedMasterPubKeyHex: expectedMaster,
+        recipientNostrPubKey: recipientNostrPubKey,
+        bundleMap: candidate,
+        eventAuthor: candidate['_eventAuthor'] as String?,
+        storedEpoch: storedPeerState?.lastBundleEpoch,
+        storedBundleHash: storedPeerState?.lastBundleHash,
+      );
+      _ensureActive();
+
+      if (bindingResult.isValid) {
+        selectedBundle = candidate;
+        verifiedMasterKey = expectedMaster;
+        AppLogger.debug(
+          "Selected newest valid PreKey bundle candidate with epoch ${candidate['bundleEpoch']} for ${AppLogger.redactNostrKey(recipientNostrPubKey)}",
+        );
+        break; // Since candidateBundles is sorted by highest epoch descending, first valid is the highest!
+      } else {
+        AppLogger.warning(
+          "SECURITY ALERT: PreKey bundle candidate rejected for ${AppLogger.redactNostrKey(recipientNostrPubKey)}: ${bindingResult.reason} (${bindingResult.errorMessage}).",
+        );
+      }
+    }
+
+    if (selectedBundle == null || verifiedMasterKey == null) {
+      AppLogger.warning(
+        "SECURITY ALERT: No valid PreKey bundle candidate could be verified for ${AppLogger.redactNostrKey(recipientNostrPubKey)}. Aborting session establishment.",
+      );
+      return null;
+    }
+
+    return (selectedBundle, verifiedMasterKey);
+  }
+
+  static const Duration _identityLookupCooldown = Duration(seconds: 30);
+  final Map<String, Future<VerifiedPeerIdentity?>> _identityLookups = {};
+  final Map<String, DateTime> _failedIdentityLookups = {};
+
+  /// Looks up and verifies who a sender is without changing any session.
+  /// Returns null when no valid key bundle can be found right now.
+  Future<VerifiedPeerIdentity?> resolvePeerIdentity(String nostrPubKey) {
+    final running = _identityLookups[nostrPubKey];
+    if (running != null) return running;
+
+    final now = DateTime.now();
+    _failedIdentityLookups.removeWhere(
+      (_, failedAt) => now.difference(failedAt) >= _identityLookupCooldown,
+    );
+    if (_failedIdentityLookups.containsKey(nostrPubKey)) {
+      return Future.value(null);
+    }
+
+    final lookup = _lookUpPeerIdentity(nostrPubKey);
+    _identityLookups[nostrPubKey] = lookup;
+    return lookup.whenComplete(() {
+      _identityLookups.remove(nostrPubKey);
+    });
+  }
+
+  Future<VerifiedPeerIdentity?> _lookUpPeerIdentity(String nostrPubKey) async {
+    _ensureActive();
+    final selection = await _fetchVerifiedBundle(nostrPubKey);
+    _ensureActive();
+    // A session may have been set up while the lookup was running.
+    final existing = await getVerifiedPeerIdentity(nostrPubKey);
+    if (existing != null) return existing;
+    if (selection == null) {
+      _failedIdentityLookups[nostrPubKey] = DateTime.now();
+      return null;
+    }
+    final (bundle, masterPubKeyHex) = selection;
+    final identity = VerifiedPeerIdentity(
+      nostrPubKeyHex: nostrPubKey,
+      masterPubKeyHex: masterPubKeyHex,
+      signalIdentityKeyBase64: bundle['identityPubKey'] as String,
+      verifiedAt: DateTime.now(),
+      sessionGeneration: sessionGeneration,
+    );
+    await signalStore.saveVerifiedPeerIdentity(identity);
+    _ensureActive();
+    return identity;
+  }
+
   Future<bool> fetchAndEstablishSession(
     String recipientNostrPubKey, {
     String? masterPubKeyHex,
@@ -624,83 +761,12 @@ class SignalMessagingService {
         if (hasSession) return true;
       }
 
-      final candidateBundles = await nostrService.fetchUserPrekeyCandidates(
+      final selection = await _fetchVerifiedBundle(
         recipientNostrPubKey,
         masterPubKeyHex: masterPubKeyHex,
       );
-      _ensureActive();
-      if (candidateBundles.isEmpty) {
-        AppLogger.info("No PreKey bundle found for user on network!");
-        return false;
-      }
-
-      // Load persistent anti-rollback state for this peer (CRYPTO-PK-01)
-      final storedPeerState = await signalStore.getPeerPreKeyState(
-        recipientNostrPubKey,
-      );
-      _ensureActive();
-
-      // Find the newest valid candidate (sorted by highest bundleEpoch descending)
-      Map<String, dynamic>? selectedBundle;
-      String? verifiedMasterKey;
-
-      for (final candidate in candidateBundles) {
-        _ensureActive();
-
-        // 1. Verify pinned masterKey matches if expected
-        if (masterPubKeyHex != null && masterPubKeyHex.isNotEmpty) {
-          final bundleMasterKey = candidate['masterKey'] as String?;
-          if (bundleMasterKey != masterPubKeyHex) {
-            AppLogger.warning(
-              "SECURITY ALERT: PreKey bundle candidate masterKey (${AppLogger.redactMasterKey(bundleMasterKey)}) does not match expected master key (${AppLogger.redactMasterKey(masterPubKeyHex)})! Skipping candidate.",
-            );
-            continue;
-          }
-        }
-
-        final expectedMaster =
-            masterPubKeyHex ?? (candidate['masterKey'] as String?);
-        if (expectedMaster == null || expectedMaster.isEmpty) {
-          AppLogger.warning(
-            "SECURITY ALERT: PreKey bundle candidate for ${AppLogger.redactNostrKey(recipientNostrPubKey)} lacks master key association! Skipping candidate.",
-          );
-          continue;
-        }
-
-        // 2. Authoritative verification of candidate against anti-rollback state, freshness, and signature
-        final bindingResult = await masterBindingVerifier.verifyPreKeyBundle(
-          expectedMasterPubKeyHex: expectedMaster,
-          recipientNostrPubKey: recipientNostrPubKey,
-          bundleMap: candidate,
-          eventAuthor: candidate['_eventAuthor'] as String?,
-          storedEpoch: storedPeerState?.lastBundleEpoch,
-          storedBundleHash: storedPeerState?.lastBundleHash,
-        );
-        _ensureActive();
-
-        if (bindingResult.isValid) {
-          selectedBundle = candidate;
-          verifiedMasterKey = expectedMaster;
-          AppLogger.debug(
-            "Selected newest valid PreKey bundle candidate with epoch ${candidate['bundleEpoch']} for ${AppLogger.redactNostrKey(recipientNostrPubKey)}",
-          );
-          break; // Since candidateBundles is sorted by highest epoch descending, first valid is the highest!
-        } else {
-          AppLogger.warning(
-            "SECURITY ALERT: PreKey bundle candidate rejected for ${AppLogger.redactNostrKey(recipientNostrPubKey)}: ${bindingResult.reason} (${bindingResult.errorMessage}).",
-          );
-        }
-      }
-
-      if (selectedBundle == null || verifiedMasterKey == null) {
-        AppLogger.warning(
-          "SECURITY ALERT: No valid PreKey bundle candidate could be verified for ${AppLogger.redactNostrKey(recipientNostrPubKey)}. Aborting session establishment.",
-        );
-        return false;
-      }
-
-      final bundleMap = selectedBundle;
-      final expectedMaster = verifiedMasterKey;
+      if (selection == null) return false;
+      final (bundleMap, expectedMaster) = selection;
       AppLogger.debug(
         "PreKey bundle cryptographic binding verified successfully for ${AppLogger.redactNostrKey(recipientNostrPubKey)} (master: ${AppLogger.redactMasterKey(expectedMaster)})",
       );
@@ -1188,25 +1254,37 @@ class SignalMessagingService {
     });
   }
 
-  /// Calculates standard 60-digit Numeric Fingerprint (Safety Number) for comparing with peer
-  String? computeSafetyNumber(
+  /// Calculates the 60-digit safety number for comparing with a peer.
+  ///
+  /// Both sides must hash the same two identifiers, so each person is
+  /// identified by their master key. Uses the new key while a key change is
+  /// waiting for approval, and the trusted key otherwise.
+  Future<String?> computeSafetyNumber(
     String peerNostrPubKey, {
-    IdentityKey? remoteKey,
-  }) {
+    String? peerMasterPubKeyHex,
+  }) async {
     try {
-      final localKeyPair = signalStore.localIdentityKeyPair;
-      final remote = remoteKey ?? _pendingUntrustedIdentities[peerNostrPubKey];
-      if (remote == null) return null;
+      _ensureActive();
+      final verified = await getVerifiedPeerIdentity(peerNostrPubKey);
+      final peerMaster = verified?.masterPubKeyHex ?? peerMasterPubKeyHex;
+      if (peerMaster == null || peerMaster.isEmpty) return null;
 
-      final gen = NumericFingerprintGenerator(5200);
-      final fp = gen.createFor(
+      final remoteKey =
+          _pendingUntrustedIdentities[peerNostrPubKey] ??
+          await signalStore.getIdentity(
+            SignalProtocolAddress(peerNostrPubKey, 1),
+          );
+      _ensureActive();
+      if (remoteKey == null) return null;
+
+      final fingerprint = NumericFingerprintGenerator(5200).createFor(
         0,
-        Uint8List.fromList(utf8.encode(masterPublicKeyHex)),
-        localKeyPair.getPublicKey(),
-        Uint8List.fromList(utf8.encode(peerNostrPubKey)),
-        remote,
+        utf8.encode(masterPublicKeyHex.toLowerCase()),
+        signalStore.localIdentityKeyPair.getPublicKey(),
+        utf8.encode(peerMaster.toLowerCase()),
+        remoteKey,
       );
-      return fp.displayableFingerprint.getDisplayText();
+      return fingerprint.displayableFingerprint.getDisplayText();
     } catch (e) {
       AppLogger.warning('[SECURITY] Failed to compute safety number: $e');
       return null;

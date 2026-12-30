@@ -213,6 +213,18 @@ class ChatRepository {
     _ensureActive();
   }
 
+  /// Whether this relay event was fully handled before, including in an earlier
+  /// run of the app.
+  Future<bool> isEventProcessed(String eventId) async {
+    _ensureActive();
+    return db.isEventProcessed(eventId);
+  }
+
+  Future<void> markEventProcessed(String eventId) async {
+    _ensureActive();
+    await db.markEventProcessed(eventId);
+  }
+
   Future<DateTime?> getLatestMessageTimestamp() async {
     _ensureActive();
     final ts = await db.getLatestMessageTimestamp();

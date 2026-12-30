@@ -727,19 +727,26 @@ void main() {
         final initialEpoch = await signalStore.getCurrentLocalBundleEpoch();
         expect(initialEpoch, equals(0));
 
+        final beforeSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final nextEpoch1 = await signalStore.getNextLocalBundleEpoch();
-        expect(nextEpoch1, equals(1));
+        // Time-based, so a reinstall that lost the counter is still newer than
+        // any epoch published earlier.
+        expect(nextEpoch1, greaterThanOrEqualTo(beforeSeconds));
 
-        await signalStore.commitLocalBundleEpoch(1);
-        final currentEpoch1 = await signalStore.getCurrentLocalBundleEpoch();
-        expect(currentEpoch1, equals(1));
+        await signalStore.commitLocalBundleEpoch(nextEpoch1);
+        expect(
+          await signalStore.getCurrentLocalBundleEpoch(),
+          equals(nextEpoch1),
+        );
+        expect(
+          await signalStore.getNextLocalBundleEpoch(),
+          greaterThan(nextEpoch1),
+        );
 
-        final nextEpoch2 = await signalStore.getNextLocalBundleEpoch();
-        expect(nextEpoch2, equals(2));
-
-        await signalStore.commitLocalBundleEpoch(2);
-        final currentEpoch2 = await signalStore.getCurrentLocalBundleEpoch();
-        expect(currentEpoch2, equals(2));
+        // Still increases when the clock is behind the last published epoch.
+        final future = nextEpoch1 + 100000;
+        await signalStore.commitLocalBundleEpoch(future);
+        expect(await signalStore.getNextLocalBundleEpoch(), equals(future + 1));
       },
     );
   });

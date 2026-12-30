@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 
+import '../core/app_secure_storage.dart';
 import '../services/crypto_service.dart';
 
 class IdentityRepository {
@@ -14,7 +15,7 @@ class IdentityRepository {
     FlutterSecureStorage? secureStorage,
     String? suffix,
     CryptoService? cryptoService,
-  }) : secureStorage = secureStorage ?? const FlutterSecureStorage(),
+  }) : secureStorage = secureStorage ?? appSecureStorage,
        suffix =
            suffix ??
            const String.fromEnvironment('INSTANCE', defaultValue: '1'),

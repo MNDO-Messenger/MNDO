@@ -16,6 +16,7 @@ import '../providers/auth_provider.dart';
 import '../models/mndo_message_envelope.dart';
 import '../models/media_payload.dart';
 import '../models/verified_peer_identity.dart';
+import '../core/app_secure_storage.dart';
 import '../services/account_session.dart';
 import '../services/media_service.dart';
 
@@ -109,7 +110,7 @@ class ChatProvider extends ChangeNotifier {
   String _prefKey(String base) =>
       'mndo_chat_${authProvider.masterPublicKeyHex ?? "anon"}_$base';
 
-  static FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  static FlutterSecureStorage _secureStorage = appSecureStorage;
   @visibleForTesting
   static void setSecureStorageForTesting(FlutterSecureStorage storage) {
     _secureStorage = storage;

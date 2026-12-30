@@ -41,10 +41,9 @@ void main() async {
           usageType: AndroidUsageType.media,
           audioFocus: AndroidAudioFocus.gain,
         ),
-        iOS: AudioContextIOS(
-          category: AVAudioSessionCategory.playback,
-          options: const {AVAudioSessionOptions.defaultToSpeaker},
-        ),
+        // Playback already uses the speaker. Setting defaultToSpeaker here is
+        // invalid and made the whole audio setup fail.
+        iOS: AudioContextIOS(category: AVAudioSessionCategory.playback),
       ),
     );
   } catch (_) {}

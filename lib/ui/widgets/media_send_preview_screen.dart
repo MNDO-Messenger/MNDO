@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:video_player/video_player.dart';
 
+import '../../core/media_type_groups.dart';
+
 /// Data model representing a pending outgoing media item in the preview queue.
 class OutgoingMediaItem {
   final String path;
@@ -123,34 +125,9 @@ class _MediaSendPreviewScreenState extends State<MediaSendPreviewScreen> {
 
   Future<void> _pickMoreMedia() async {
     try {
-      const typeGroup = XTypeGroup(
-        label: 'Media and Documents',
-        extensions: [
-          'jpg',
-          'jpeg',
-          'png',
-          'webp',
-          'gif',
-          'bmp',
-          'mp4',
-          'mov',
-          'avi',
-          'mkv',
-          'webm',
-          'mp3',
-          'wav',
-          'm4a',
-          'aac',
-          'ogg',
-          'pdf',
-          'doc',
-          'docx',
-          'zip',
-          'txt',
-        ],
+      final newFiles = await openFiles(
+        acceptedTypeGroups: [mediaAndDocumentsTypeGroup],
       );
-
-      final newFiles = await openFiles(acceptedTypeGroups: [typeGroup]);
       if (newFiles.isEmpty || !mounted) return;
 
       final newItems = newFiles.map(OutgoingMediaItem.fromFile).toList();

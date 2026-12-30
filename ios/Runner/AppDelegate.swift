@@ -9,15 +9,14 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    if let controller = window?.rootViewController as? FlutterViewController {
-      setupScreenSecurityChannel(messenger: controller.binaryMessenger)
-    }
-
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // With scenes, the window does not exist yet in didFinishLaunching, so the
+    // channel is set up here, where the engine is ready.
+    setupScreenSecurityChannel(messenger: engineBridge.applicationRegistrar.messenger())
   }
 
   private func setupScreenSecurityChannel(messenger: FlutterBinaryMessenger) {
@@ -26,7 +25,8 @@ import UIKit
 
     channel.setMethodCallHandler { (call: FlutterMethodCall, result: @escaping FlutterResult) in
       if call.method == "setScreenSecurity" {
-        result(true)
+        // iOS can report screenshots but has no API to block them.
+        result(false)
       } else if call.method == "isScreenCaptureSupported" {
         result(true)
       } else {

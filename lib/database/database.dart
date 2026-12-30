@@ -7,10 +7,10 @@ import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 import 'dart:math' as dart_math;
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as sqlite3_raw;
 
+import '../core/app_secure_storage.dart';
 import '../services/account_session.dart';
 import '../services/app_logger.dart';
 import '../models/mndo_message_envelope.dart';
@@ -1422,7 +1422,7 @@ LazyDatabase _openConnection() {
       );
     }
 
-    final secureStorage = const FlutterSecureStorage();
+    const secureStorage = appSecureStorage;
     String? encryptionKey = await secureStorage.read(
       key: 'db_encryption_key_$instance',
     );

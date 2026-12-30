@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/media_type_groups.dart';
 import '../core/providers.dart';
 import '../models/discover_user.dart';
 import '../models/chat_message.dart';
@@ -3189,32 +3190,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       XTypeGroup? typeGroup;
       if (type == 'gallery') {
-        typeGroup = const XTypeGroup(
-          label: 'Images and Videos',
-          extensions: [
-            'jpg',
-            'jpeg',
-            'png',
-            'webp',
-            'gif',
-            'bmp',
-            'mp4',
-            'mov',
-            'avi',
-          ],
-        );
+        typeGroup = imagesAndVideosTypeGroup;
       } else if (type == 'video') {
-        typeGroup = const XTypeGroup(
-          label: 'Videos',
-          extensions: ['mp4', 'mov', 'avi', 'mkv', 'webm'],
-        );
+        typeGroup = videosTypeGroup;
       } else if (type == 'audio') {
-        typeGroup = const XTypeGroup(
-          label: 'Audio Files',
-          extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'],
-        );
+        typeGroup = audioTypeGroup;
       } else {
-        typeGroup = const XTypeGroup(label: 'Documents');
+        typeGroup = documentsTypeGroup;
       }
 
       final files = await openFiles(acceptedTypeGroups: [typeGroup]);
